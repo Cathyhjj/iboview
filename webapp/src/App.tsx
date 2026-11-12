@@ -1,5 +1,5 @@
 import { parseCrystal } from './lib/crystal';
-import { normalizeWorkspace } from './lib/workspace-state';
+import { normalizeWorkspace, type WorkspaceState } from './lib/workspace-state';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   Atom, Upload, Download, ChevronRight, RotateCcw, Play, Pause, Plus, Minus,
@@ -10,6 +10,8 @@ import { InteractiveExportControl } from './components/InteractiveExportControl'
 import { MoleculeViewer, type ViewerHandle } from './components/NativeMoleculeViewer';
 import { OrbitalColorControl } from './components/OrbitalColorControl';
 import { MolecularAppearanceControl } from './components/MolecularAppearanceControl';
+import { LocalAppearance } from './components/StructureTools';
+import './components/atom-selection.css';
 import { RenderQualityControl } from './components/RenderQualityControl';
 import { loadRenderQuality, saveRenderQuality } from './lib/render-quality-storage';
 import { ProjectLibrary } from './components/ProjectLibrary';
@@ -90,6 +92,40 @@ export default function App() {
   const hasVolume = !!scene?.volume;
   const [appearanceTab, setAppearanceTab] = useState<'molecule' | 'orbital'>('molecule');
   const [colors, setColors] = useState(() => loadOrbitalColors());
+  const [atomEdits, setAtomEdits] = useState(() => ({
+    past: [] as WorkspaceState[], present: normalizeWorkspace(null), future: [] as WorkspaceState[],
+  }));
+  const workspace = atomEdits.present;
+  const [selectedAtoms, setSelectedAtoms] = useState<number[]>([]);
+  const [interactionMode, setInteractionMode] = useState<'rotate' | 'select'>('rotate');
+  const [atomFilter, setAtomFilter] = useState('');
+  function selectAtoms(indices: number[]) {
+    setSelectedAtoms(indices);
+    setAppearanceTab('molecule');
+  }
+  function resetAtomEdits(value?: WorkspaceState, atomCount?: number) {
+    setAtomEdits({ past: [], present: normalizeWorkspace(value, atomCount), future: [] });
+    setSelectedAtoms([]);
+    setAtomFilter('');
+  }
+  function changeAtomAppearance(patch: Partial<WorkspaceState>) {
+    setAtomEdits(previous => {
+      const next = normalizeWorkspace({ ...previous.present, ...patch }, renderedScene?.structure.atoms.length);
+      if (JSON.stringify(next) === JSON.stringify(previous.present)) return previous;
+      return { past: [...previous.past.slice(-59), previous.present], present: next, future: [] };
+    });
+  }
+  function restoreAtomEdit(direction: 'undo' | 'redo') {
+    setAtomEdits(previous => {
+      if (direction === 'undo') {
+        const present = previous.past.at(-1);
+        return present ? { past: previous.past.slice(0, -1), present, future: [...previous.future, previous.present] } : previous;
+      }
+      const present = previous.future.at(-1);
+      return present ? { past: [...previous.past, previous.present], present, future: previous.future.slice(0, -1) } : previous;
+    });
+  }
+
   const [namedViews, setNamedViews] = useState<NamedView[]>([]);
   const namedViewsKey = useRef('');
   useEffect(() => {
@@ -195,6 +231,7 @@ export default function App() {
     setInitialCamera(project.camera);
     setColors(project.colors);
     setSettings(project.settings);
+    resetAtomEdits(project.workspace, project.scene.structure.atoms.length);
     if (project.scene.volume) saveOrbitalSurfacePreferences(cameraKeyForStructure(project.scene.structure.atoms), project.settings);
     setTheme(project.theme);
     setScene({ ...project.scene, key });
@@ -337,6 +374,7 @@ export default function App() {
         : await loadDemo.current(id, orbitalId);
       if (ticket !== request.current) return;
       if (scene?.kind !== 'demo' || manifest?.id !== id) {
+        resetAtomEdits();
         projectHandle.current = undefined;
         embeddedDemo.current = undefined;
         setBrowserProjectId(undefined);
@@ -452,6 +490,7 @@ Cl .5 .5 .5
       setBrowserProjectId(undefined);
       setProjectName('');
       setManifest(undefined);
+      resetAtomEdits();
       setInitialCamera(undefined);
       setScene({ key: `local-${ticket}`, name: file.name.replace(/\.[^.]+$/, ''), fileName: file.name,
         kind: crystal ? 'crystal' : volume ? 'cube' : 'xyz', formula: formulaFor(structure.atoms), structure, volume, crystal, trajectory, trajectoryFrame: 0 });
@@ -492,7 +531,7 @@ Cl .5 .5 .5
   function projectSnapshot(): ProjectSnapshot {
     const camera = viewer.current?.getCameraState();
     if (!scene || !camera) throw new Error('The view is not ready to save. Wait for the molecule to finish rendering.');
-    return { scene, settings: viewerSettings, colors, camera, theme, namedViews, manifest: scene.kind === 'demo' ? manifest : undefined };
+    return { scene, settings: viewerSettings, colors, camera, theme, namedViews, workspace, manifest: scene.kind === 'demo' ? manifest : undefined };
   }
 
   async function projectContents(snapshot: ProjectSnapshot) {
@@ -721,7 +760,7 @@ Cl .5 .5 .5
     const camera=viewer.current?.getCameraState();
     if(!renderedScene||!camera||!ready)return;
     return {id:'current',title:`${renderedScene.name}${renderedScene.orbital?` · ${renderedScene.orbital.label}`:''}${scene?.trajectory?` · Frame ${(scene.trajectoryFrame??0)+1}`:''}`,
-      scene:renderedScene,settings:JSON.parse(JSON.stringify({...viewerSettings,spinning:false})),workspace:normalizeWorkspace(null),camera,theme};
+      scene:renderedScene,settings:JSON.parse(JSON.stringify({...viewerSettings,spinning:false})),workspace:JSON.parse(JSON.stringify(workspace)),camera,theme};
   }
   async function researchOrbital(id:string):Promise<Scene> {
     if(!manifest||!scene)throw new Error('Open an orbital example first.');
@@ -812,7 +851,7 @@ Cl .5 .5 .5
           </div>
           <details className="research-section" open><summary>Research tools</summary>
             <ComparisonStudio capture={captureResearchView} namedViews={namedViews} renderQuality={renderQuality} orbitalOptions={manifest?.orbitals??[]} loadOrbital={researchOrbital}/>
-            <CoordinationTool scene={renderedScene} settings={viewerSettings} selectedAtoms={[]} theme={theme} renderQuality={renderQuality}/>
+            <CoordinationTool scene={renderedScene} settings={viewerSettings} selectedAtoms={selectedAtoms} theme={theme} renderQuality={renderQuality}/>
           </details>
           <details className="research-section"><summary>Named views <span>{namedViews.length}</span></summary><NamedViewsControl views={namedViews} onChange={changeNamedViews} getCamera={()=>viewer.current?.getCameraState()} getCenter={()=>atomCenter(renderedScene?.structure.atoms??[])} onRestore={camera=>{update('spinning',false);viewer.current?.restoreCameraState(camera);}}/></details>
           <button className="tool-button" disabled={busy||saving} onClick={() => void loadCrystalExample()}>NaCl crystal</button>
@@ -826,8 +865,13 @@ Cl .5 .5 .5
         <section className="viewport-panel panel" aria-label="Molecular viewer" data-render-state={renderStatus}>
           <div className="viewport-header"><div className="viewport-title"><span className="tiny-dot" /><strong>IboView renderer</strong></div>
             <div className="viewport-render-options"><span className="viewport-mode">{REPRESENTATIONS.find(item => item.id === settings.style)?.name}<span className="subtle-separator">/</span>Orthographic</span><RenderQualityControl value={renderQuality} disabled={busy || saving} onChange={value => { setRenderQuality(value); saveRenderQuality(value); }} /></div></div>
+          <div className="atom-selection-toolbar" role="group" aria-label="Interaction mode">
+            <button aria-pressed={interactionMode === 'rotate'} onClick={() => setInteractionMode('rotate')}><RotateCcw size={13} />Rotate</button>
+            <button aria-pressed={interactionMode === 'select'} onClick={() => { setInteractionMode('select'); setAppearanceTab('molecule'); update('spinning', false); }}><MousePointer2 size={13} />Select</button>
+            <span>{interactionMode === 'select' ? `${selectedAtoms.length} selected · Shift-click to add` : 'Select an atom to change its color and size'}</span>
+          </div>
           <div className="viewport-stage">
-            <MoleculeViewer ref={viewer} renderQuality={renderQuality} scene={renderedScene} settings={viewerSettings} theme={theme} initialCamera={initialCamera} cameraStorageKey={scene?.trajectory?surfaceKey:undefined} onStatus={onRenderStatus} />
+            <MoleculeViewer ref={viewer} renderQuality={renderQuality} scene={renderedScene} settings={viewerSettings} workspace={workspace} selectedAtoms={selectedAtoms} interactionMode={interactionMode} onAtomPick={(index, additive) => { if (index < 0) { if (!additive) selectAtoms([]); return; } selectAtoms(additive ? selectedAtoms.includes(index) ? selectedAtoms.filter(i => i !== index) : [...selectedAtoms, index] : [index]); }} theme={theme} initialCamera={initialCamera} cameraStorageKey={scene?.trajectory?surfaceKey:undefined} onStatus={onRenderStatus} />
             <div className="scene-label"><span>{isDemo ? `${scene.name.toUpperCase()} / IBO` : scene?.kind === 'cube' ? 'LOCAL / CUBE' : scene?.crystal ? 'LOCAL / CRYSTAL' : scene ? 'LOCAL / XYZ' : 'BENZENE / IBO'}</span><strong>{scene?.orbital?.label ?? (hasVolume ? 'Scalar field' : scene?.name ?? 'Loading orbitals…')}</strong></div>
             <div className="viewport-tools">
               <button className="icon-button" aria-label="Zoom in" disabled={!ready} onClick={() => viewer.current?.zoom(1.15)}><Plus size={17} /></button>
@@ -871,7 +915,16 @@ Cl .5 .5 .5
             <button id="orbital-tab" role="tab" aria-selected={appearanceTab === 'orbital'} aria-controls="orbital-appearance" tabIndex={appearanceTab === 'orbital' ? 0 : -1} onClick={() => setAppearanceTab('orbital')} onKeyDown={event => { if (['ArrowRight', 'ArrowLeft', 'Home'].includes(event.key)) { event.preventDefault(); setAppearanceTab('molecule'); document.getElementById('molecule-tab')?.focus(); } }}><Layers3 size={14} />Orbital</button>
           </div>
           <div className="appearance-content" id="molecule-appearance" role="tabpanel" aria-labelledby="molecule-tab" hidden={appearanceTab !== 'molecule'}>
-            <MolecularAppearanceControl value={settings} elements={[...new Set(scene?.structure.atoms.map(atom => atom.element) ?? [])]} onChange={value => setSettings(previous => ({ ...previous, ...normalizeMoleculeAppearance(value) }))} />
+            <section className="atom-selection-panel" aria-label="Atom selection">
+              <details><summary>Find &amp; select atoms</summary>
+                <input aria-label="Find atoms" placeholder="Element or label, e.g. Fe or C12" value={atomFilter} onChange={event => setAtomFilter(event.target.value)} />
+                <div className="atom-selection-elements">{[...new Set(renderedScene?.structure.atoms.map(atom => atom.element) ?? [])].map(element => <button key={element} aria-label={`Select all ${element} atoms`} onClick={() => selectAtoms(renderedScene!.structure.atoms.flatMap((atom, index) => atom.element === element ? [index] : []))}>{element}</button>)}</div>
+                <div className="atom-selection-list">{(renderedScene?.structure.atoms ?? []).flatMap((atom, index) => `${atom.element}${index + 1}`.toLowerCase().includes(atomFilter.toLowerCase()) ? [{ atom, index }] : []).slice(0, 150).map(({ atom, index }) => <button key={index} aria-pressed={selectedAtoms.includes(index)} onClick={() => selectAtoms(selectedAtoms.includes(index) ? selectedAtoms.filter(i => i !== index) : [...selectedAtoms, index])}>{atom.element}{index + 1}</button>)}</div>
+                <p>Up to 150 matching atoms are shown. Choose an element to select all of its atoms.</p>
+              </details>
+              <div className="atom-selection-history"><button aria-label="Undo appearance edit" disabled={!atomEdits.past.length || busy || saving} onClick={() => restoreAtomEdit('undo')}>Undo atom edit</button><button aria-label="Redo appearance edit" disabled={!atomEdits.future.length || busy || saving} onClick={() => restoreAtomEdit('redo')}>Redo atom edit</button>{selectedAtoms.length > 0 && <button onClick={() => selectAtoms([])}>Clear selection</button>}</div>
+            </section>
+            <div id="object-inspector">{selectedAtoms.length ? <LocalAppearance atoms={renderedScene?.structure.atoms ?? []} settings={settings} selected={selectedAtoms} workspace={workspace} onWorkspace={changeAtomAppearance} onClear={() => selectAtoms([])} /> : <MolecularAppearanceControl value={settings} elements={[...new Set(scene?.structure.atoms.map(atom => atom.element) ?? [])]} onChange={value => setSettings(previous => ({ ...previous, ...normalizeMoleculeAppearance(value) }))} />}</div>
           </div>
           <div className="appearance-content" id="orbital-appearance" role="tabpanel" aria-labelledby="orbital-tab" hidden={appearanceTab !== 'orbital'}>
           <div className="material-control"><label htmlFor="material">Orbital lighting & material</label><select id="material" value={settings.material} onChange={event => update('material', event.target.value as DisplaySettings['material'])}><option value="shiny">Shiny chic</option><option value="extra">Extra shiny</option><option value="soft">Soft studio</option></select></div>

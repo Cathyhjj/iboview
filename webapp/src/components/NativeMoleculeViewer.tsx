@@ -1,7 +1,7 @@
 import { DEFAULT_WORKSPACE, type WorkspaceState } from '../lib/workspace-state';
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from 'react';
 import { NativeIboRenderer, type PNGExportOptions } from '../render/NativeIboRenderer';
-import { buildMolecule, buildOrbital, recolorOrbital, type MeshData, type OrbitalMeshData } from '../render/geometry';
+import { buildMolecule, buildOrbital, moleculeAtomDrawRadius, recolorOrbital, type MeshData, type OrbitalMeshData } from '../render/geometry';
 import { cameraKeyForStructure, loadCameraState, saveCameraState } from '../lib/camera-storage';
 import { cropTransparentCanvas } from '../lib/png-crop';
 import { DEFAULT_RENDER_QUALITY, RENDER_QUALITY_SETTINGS, type RenderQuality } from '../lib/render-quality';
@@ -26,6 +26,8 @@ interface Props {
   initialCamera?: CameraState;
   workspace?: WorkspaceState;
   selectedAtoms?: number[];
+  interactionMode?: 'rotate' | 'select';
+  onAtomPick?: (index: number, additive: boolean) => void;
   onCameraChange?: (camera: CameraState) => void;
   persistCamera?: boolean;
   cameraStorageKey?: string;
@@ -38,7 +40,7 @@ const EMPTY: OrbitalMeshData = {
 };
 
 export const MoleculeViewer = forwardRef<ViewerHandle, Props>(function MoleculeViewer(
-  { scene, settings, renderQuality = DEFAULT_RENDER_QUALITY, theme, initialCamera, onStatus, workspace = DEFAULT_WORKSPACE, selectedAtoms = [], onCameraChange, persistCamera = true, cameraStorageKey }, ref,
+  { scene, settings, renderQuality = DEFAULT_RENDER_QUALITY, theme, initialCamera, onStatus, workspace = DEFAULT_WORKSPACE, selectedAtoms = [], interactionMode = 'rotate', onAtomPick, onCameraChange, persistCamera = true, cameraStorageKey }, ref,
 ) {
   const host = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -50,11 +52,12 @@ export const MoleculeViewer = forwardRef<ViewerHandle, Props>(function MoleculeV
   const initializingCamera = useRef(false);
   const workspaceKey = JSON.stringify(workspace.atomOverrides);
   const cameraSaveTimer = useRef<number | undefined>(undefined);
+  const pointerStart = useRef<{ x: number; y: number; id: number } | undefined>(undefined);
   const viewKey = useMemo(() => scene ? cameraKeyForStructure(scene.structure.atoms) : '', [scene?.structure]);
   const molecule = useRef<{ key: string; mesh: MeshData } | undefined>(undefined);
   const orbital = useRef<{ text: string; isovalue: number; quality: RenderQuality; mesh: OrbitalMeshData; colors?: string } | undefined>(undefined);
-  const current = useRef({ scene, settings, theme, workspace, selectedAtoms, onCameraChange, persistCamera });
-  current.current = { scene, settings, theme, workspace, selectedAtoms, onCameraChange, persistCamera };
+  const current = useRef({ scene, settings, theme, workspace, selectedAtoms, interactionMode, onAtomPick, onCameraChange, persistCamera });
+  current.current = { scene, settings, theme, workspace, selectedAtoms, interactionMode, onAtomPick, onCameraChange, persistCamera };
 
   function flushCamera() {
     window.clearTimeout(cameraSaveTimer.current);
@@ -92,9 +95,10 @@ export const MoleculeViewer = forwardRef<ViewerHandle, Props>(function MoleculeV
     if (!output) for (const index of state.selectedAtoms) {
       const atom = state.scene.structure.atoms[index];
       if (!atom || (!state.settings.hydrogens && atom.element === 'H')) continue;
-      const [x, y] = engine.project(atom);
+      const radius = moleculeAtomDrawRadius(atom, state.settings, state.workspace.atomOverrides[index]?.scale);
+      const [x, y, screenRadius] = engine.projectSphere(atom, radius);
       if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-      context.beginPath(); context.arc(x, y, 12, 0, 2 * Math.PI);
+      context.beginPath(); context.arc(x, y, Math.max(7, screenRadius + 4), 0, 2 * Math.PI);
       context.lineWidth = 2; context.strokeStyle = '#a276d7'; context.stroke();
     }
     if (state.settings.labels) state.scene.structure.atoms.forEach((atom, index) => {
@@ -155,6 +159,7 @@ export const MoleculeViewer = forwardRef<ViewerHandle, Props>(function MoleculeV
     try {
       const engine = new NativeIboRenderer(element);
       renderer.current = engine;
+      engine.setInteractionMode(current.current.interactionMode);
       engine.setCameraChangeListener(() => {
         if (!initializingCamera.current) current.current.onCameraChange?.(engine.getCameraState());
         scheduleCameraSave(); drawLabels();
@@ -250,6 +255,8 @@ export const MoleculeViewer = forwardRef<ViewerHandle, Props>(function MoleculeV
     renderer.current?.setSpinning(settings.spinning);
   }, [settings.spinning]);
 
+  useEffect(() => { renderer.current?.setInteractionMode(interactionMode); }, [interactionMode]);
+
   useEffect(() => {
     let frame = 0;
     function updateLabels() { drawLabels(); frame = requestAnimationFrame(updateLabels); }
@@ -258,8 +265,26 @@ export const MoleculeViewer = forwardRef<ViewerHandle, Props>(function MoleculeV
     return () => cancelAnimationFrame(frame);
   }, [settings.labels, selectedAtoms]);
 
-  return <div ref={host} className="molecule-canvas" role="img" aria-label="Interactive molecular structure and orbital isosurfaces">
-    <canvas ref={canvas} className="native-gl-canvas" aria-hidden="true" />
+  return <div ref={host} className="molecule-canvas" role="img" aria-label="Interactive molecular structure and orbital isosurfaces"
+    onPointerDown={event => { if (event.button === 0) pointerStart.current = { x: event.clientX, y: event.clientY, id: event.pointerId }; }}
+    onPointerCancel={() => { pointerStart.current = undefined; }}
+    onPointerUp={event => {
+      const start = pointerStart.current; pointerStart.current = undefined;
+      const state = current.current;
+      if (!start || start.id !== event.pointerId || state.interactionMode !== 'select'
+        || Math.hypot(start.x - event.clientX, start.y - event.clientY) >= 5 || !canvas.current) return;
+      const rect = canvas.current.getBoundingClientRect();
+      const x = event.clientX - rect.left, y = event.clientY - rect.top;
+      let picked = -1, closest = Infinity;
+      state.scene?.structure.atoms.forEach((atom, index) => {
+        if (!state.settings.hydrogens && atom.element === 'H') return;
+        const radius = moleculeAtomDrawRadius(atom, state.settings, state.workspace.atomOverrides[index]?.scale);
+        const distance = renderer.current?.pickSphere(atom, radius, x, y);
+        if (distance !== undefined && distance < closest) { closest = distance; picked = index; }
+      });
+      state.onAtomPick?.(picked, event.shiftKey || event.ctrlKey || event.metaKey);
+    }}>
+    <canvas ref={canvas} className="native-gl-canvas" style={{ cursor: interactionMode === 'select' ? 'crosshair' : 'grab' }} aria-hidden="true" />
     <canvas ref={labels} className="atom-label-canvas" aria-hidden="true" />
   </div>;
 });

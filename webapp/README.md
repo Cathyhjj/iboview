@@ -60,6 +60,14 @@ needed by the browser.
   applying a config or opening a project updates only the current geometry's
   appearance. Reset molecular appearance with the Molecule panel's reset button.
   Sizes change display geometry, not coordinates or distance-inferred connectivity.
+- Choose **Select** above the view and click an atom to edit its color and relative
+  size in the **Molecule** appearance tab. Shift-click adds atoms; the atom selector
+  also selects individual labels or every atom of an element. Only selected atoms
+  change. The panel shows inherited colors, flags mixed selections, and offers a
+  size slider or numeric multiplier (0.4–2×). **Use structure color** and **Reset
+  atom size** restore each property independently; **Restore structure style**
+  restores both. Local styles support Undo/Redo and are included in saved projects,
+  PNGs and interactive HTML exports.
 - Local single-frame or trajectory XYZ and single-field Gaussian Cube import, including Bohr/Å
   grids, skew grids and Fortran D exponents. Files are read in the browser.
 - PNG export of the current rendered view, including labels when enabled.

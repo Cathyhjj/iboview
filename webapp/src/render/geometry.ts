@@ -176,12 +176,23 @@ function addHalfBond(mesh: MeshBuilder, start: Vec3, end: Vec3, drawRadius: numb
   }
 }
 
-/** Native IboView element colors, subdivision spheres, and geometric bond criterion. */
-export function buildMolecule(atoms: Atom[], options: Pick<MoleculeAppearance, 'hydrogens' | 'style'> & Partial<MoleculeAppearance>, quality: RenderQuality = DEFAULT_RENDER_QUALITY, atomOverrides: Record<string, { color?: string }> = {}): MeshData {
+/** Display radius shared by atom meshes, selection halos and hit testing. */
+export function moleculeAtomDrawRadius(atom: Atom, options: Pick<MoleculeAppearance, 'style'> & Partial<MoleculeAppearance>, relativeScale = 1): number {
+  const number = ELEMENTS.indexOf(atom.element) + 1;
+  const positiveScale = (value: number | undefined) => Number.isFinite(value) && value! > 0 ? value! : 1;
+  const bondRadius = 0.28 * BOHR * positiveScale(options.bondScale) * (options.style === 'wireframe' ? 0.28 : 1);
+  const vdw = VDW_RADII[number] > 0 ? VDW_RADII[number] : 3.2;
+  const baseRadius = options.style === 'space-fill' ? vdw * BOHR
+    : options.style === 'stick' || options.style === 'wireframe' ? bondRadius : 0.4 * (DRAW_RADII[number] ?? 2) * BOHR;
+  const localScale = Number.isFinite(relativeScale) ? Math.max(.4, Math.min(2, relativeScale)) : 1;
+  return baseRadius * positiveScale(options.atomScale) * localScale * (atom.element === 'H' ? positiveScale(options.hydrogenScale) : 1);
+}
+
+/** Overrides use zero-based input indices, before hydrogen filtering. */
+export function buildMolecule(atoms: Atom[], options: Pick<MoleculeAppearance, 'hydrogens' | 'style'> & Partial<MoleculeAppearance>, quality: RenderQuality = DEFAULT_RENDER_QUALITY, atomOverrides: Record<string, { color?: string; scale?: number }> = {}): MeshData {
   const mesh = new MeshBuilder();
   const detail = RENDER_QUALITY_SETTINGS[quality];
   const positiveScale = (value: number | undefined) => Number.isFinite(value) && value! > 0 ? value! : 1;
-  const atomScale = positiveScale(options.atomScale), hydrogenScale = positiveScale(options.hydrogenScale);
   const bondScale = positiveScale(options.bondScale);
   const bondRadius = 0.28 * BOHR * bondScale * (options.style === 'wireframe' ? 0.28 : 1);
   const uniformBondColor = options.bondColorMode === 'uniform'
@@ -191,11 +202,8 @@ export function buildMolecule(atoms: Atom[], options: Pick<MoleculeAppearance, '
     const position: Vec3 = [atom.x, atom.y, atom.z];
     if (number < 1 || position.some((value) => !Number.isFinite(value))) throw new Error('Cannot build molecular geometry from invalid atoms.');
     const drawRadius = DRAW_RADII[number] ?? 2;
-    const vdw = VDW_RADII[number] > 0 ? VDW_RADII[number] : 3.2;
-    const baseRadius = options.style === 'space-fill' ? vdw * BOHR
-      : options.style === 'stick' || options.style === 'wireframe' ? bondRadius : 0.4 * drawRadius * BOHR;
     return { position, drawRadius, covalent: COVALENT_RADII[number] ?? 3.2,
-      radius: baseRadius * atomScale * (atom.element === 'H' ? hydrogenScale : 1),
+      radius: moleculeAtomDrawRadius(atom, options, atomOverrides[index]?.scale),
       rgba: color(/^#[\da-f]{6}$/i.test(atomOverrides[index]?.color ?? '')
         ? Number.parseInt(atomOverrides[index].color!.slice(1), 16) : moleculeAtomColor(atom.element, nativeElementHex(atom.element), options)) };
   });

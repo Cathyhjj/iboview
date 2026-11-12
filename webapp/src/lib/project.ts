@@ -5,6 +5,7 @@ import { normalizeMoleculeAppearance } from './molecule-appearance';
 import { loadOrbitalColors } from './orbital-color-storage';
 import type { OrbitalColors } from './orbital-colors';
 import { parseCrystal } from './crystal';
+import { normalizeWorkspace, type WorkspaceState } from './workspace-state';
 import { parseXYZTrajectory } from './trajectory';
 import { normalizeNamedViews, type NamedView } from './research-views';
 
@@ -22,6 +23,7 @@ export interface ProjectSnapshot {
   colors: OrbitalColors;
   camera: CameraState;
   theme: 'light' | 'dark';
+  workspace?: WorkspaceState;
   namedViews?: NamedView[];
 }
 
@@ -203,6 +205,7 @@ function readDocument(value: unknown): ProjectSnapshot {
     },
     ...(manifest ? { manifest, volumes } : {}), settings: displaySettings(document.settings),
     colors: loadOrbitalColors({ getItem: () => JSON.stringify(colors) }), camera, theme: document.theme,
+    ...(document.workspace === undefined ? {} : { workspace: normalizeWorkspace(document.workspace, structure.atoms.length) }),
     ...(document.namedViews === undefined ? {} : { namedViews: normalizeNamedViews(document.namedViews) }),
   };
 }
@@ -241,11 +244,11 @@ export function serializeProject(snapshot: ProjectSnapshot): string {
       fileName: scene.fileName, xyz: scene.structure.xyz, volumeId, orbital: scene.orbital,
       ...(scene.trajectory ? { trajectory: scene.trajectory.source, trajectoryFrame: scene.trajectoryFrame ?? 0 } : {}),
       ...(scene.crystal ? { crystal: { source: scene.crystal.source, format: scene.crystal.format } } : {}) },
-    manifest, volumes, settings, colors, camera, theme, namedViews: snapshot.namedViews,
+    manifest, volumes, settings, colors, camera, theme, workspace: snapshot.workspace, namedViews: snapshot.namedViews,
   };
   // The same validation applies before saving and after opening a file.
   const normalized = readDocument(document);
-  const text = JSON.stringify({ ...document, settings: normalized.settings, colors: normalized.colors, camera: normalized.camera, namedViews: normalized.namedViews }, null, 2);
+  const text = JSON.stringify({ ...document, settings: normalized.settings, colors: normalized.colors, camera: normalized.camera, workspace: normalized.workspace, namedViews: normalized.namedViews }, null, 2);
   checkSize(text);
   return text;
 }

@@ -97,7 +97,8 @@ export class NativeIboRenderer {
   private contextLost = false;
   private lastTime = 0;
   private cameraChangeListener?: () => void;
-  private pointer?: { id: number; x: number; y: number; pan: boolean };
+  private interactionMode: 'rotate' | 'select' = 'rotate';
+  private pointer?: { id: number; x: number; y: number; startX: number; startY: number; dragging: boolean; pan: boolean };
   private readonly listeners: Array<[string, EventListener]> = [];
 
   constructor(private readonly canvas: HTMLCanvasElement) {
@@ -119,6 +120,7 @@ export class NativeIboRenderer {
       const pointer = event as PointerEvent;
       if (this.pointer || pointer.button > 2) return;
       this.pointer = { id: pointer.pointerId, x: pointer.clientX, y: pointer.clientY,
+        startX: pointer.clientX, startY: pointer.clientY, dragging: this.interactionMode === 'rotate',
         pan: pointer.button === 2 || pointer.button === 1 || pointer.shiftKey };
       canvas.setPointerCapture(pointer.pointerId);
       pointer.preventDefault();
@@ -126,6 +128,10 @@ export class NativeIboRenderer {
     this.listen('pointermove', (event) => {
       const pointer = event as PointerEvent;
       if (!this.pointer || this.pointer.id !== pointer.pointerId) return;
+      if (!this.pointer.dragging) {
+        if (Math.hypot(pointer.clientX - this.pointer.startX, pointer.clientY - this.pointer.startY) < 5) return;
+        this.pointer.dragging = true;
+      }
       const dx = pointer.clientX - this.pointer.x, dy = pointer.clientY - this.pointer.y;
       this.pointer.x = pointer.clientX;
       this.pointer.y = pointer.clientY;
@@ -522,6 +528,10 @@ export class NativeIboRenderer {
     gl.bindVertexArray(null);
   }
 
+  setInteractionMode(mode: 'rotate' | 'select') {
+    this.interactionMode = mode;
+  }
+
   project(point: { x: number; y: number; z: number }): [number, number] {
     const normal = normalMatrix(this.quaternion);
     const delta = [point.x - this.center[0], point.y - this.center[1], point.z - this.center[2]];
@@ -529,6 +539,27 @@ export class NativeIboRenderer {
     const y = normal[1] * delta[0] + normal[4] * delta[1] + normal[7] * delta[2] + this.pan[1];
     const halfWidth = this.halfHeight * this.canvas.width / this.canvas.height;
     return [(x / halfWidth + 1) * this.canvas.clientWidth / 2, (1 - y / this.halfHeight) * this.canvas.clientHeight / 2];
+  }
+
+  projectSphere(point: { x: number; y: number; z: number }, radius: number): [number, number, number] {
+    return [...this.project(point), radius * this.canvas.clientHeight / (2 * this.halfHeight)];
+  }
+
+  /** Distance to the front sphere intersection along the orthographic screen ray. */
+  pickSphere(point: { x: number; y: number; z: number }, radius: number, x: number, y: number): number | undefined {
+    const normal = normalMatrix(this.quaternion);
+    const delta = [point.x - this.center[0], point.y - this.center[1], point.z - this.center[2]];
+    const px = normal[0] * delta[0] + normal[3] * delta[1] + normal[6] * delta[2] + this.pan[0];
+    const py = normal[1] * delta[0] + normal[4] * delta[1] + normal[7] * delta[2] + this.pan[1];
+    const pz = normal[2] * delta[0] + normal[5] * delta[1] + normal[8] * delta[2];
+    const halfWidth = this.halfHeight * this.canvas.width / this.canvas.height;
+    const sx = (2 * x / this.canvas.clientWidth - 1) * halfWidth;
+    const sy = (1 - 2 * y / this.canvas.clientHeight) * this.halfHeight;
+    const discriminant = radius * radius - (sx - px) ** 2 - (sy - py) ** 2;
+    if (discriminant < 0) return;
+    const distance = this.cameraDistance - pz - Math.sqrt(discriminant);
+    if (!Number.isFinite(distance) || distance < .02 * this.cameraDistance || distance > 2 * this.cameraDistance) return;
+    return distance;
   }
 
   exportCanvas(options: PNGExportOptions = {}): HTMLCanvasElement {
