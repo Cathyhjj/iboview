@@ -600,4 +600,10 @@ export class NativeIboRenderer {
     for (const program of [this.opaqueProgram, this.peelProgram, this.combineProgram, this.antialiasProgram]) this.gl.deleteProgram(program.handle);
     this.destroyed = true;
   }
+
+  /** Disposes the renderer and frees its context now; browsers otherwise keep a removed canvas's context until garbage collection and evict the oldest live one past their limit. */
+  releaseContext() {
+    this.destroy();
+    this.gl.getExtension('WEBGL_lose_context')?.loseContext();
+  }
 }

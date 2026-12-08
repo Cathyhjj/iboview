@@ -138,3 +138,15 @@ describe('renderer camera state', () => {
     expect(callbacks.size).toBe(0);
   });
 });
+
+describe('renderer disposal', () => {
+  it('loses its graphics context when released', () => {
+    const { renderer } = cameraFixture();
+    const loseContext = vi.fn();
+    const destroy = vi.spyOn(renderer, 'destroy').mockImplementation(() => {});
+    Object.assign(renderer, { gl: { getExtension: vi.fn(() => ({ loseContext })) } });
+    renderer.releaseContext();
+    expect(destroy).toHaveBeenCalledOnce();
+    expect(loseContext).toHaveBeenCalledOnce();
+  });
+});
