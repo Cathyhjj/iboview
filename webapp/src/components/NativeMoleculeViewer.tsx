@@ -182,7 +182,9 @@ export const MoleculeViewer = forwardRef<ViewerHandle, Props>(function MoleculeV
       element.removeEventListener('webglcontextlost', lost);
       window.removeEventListener('pagehide', flushCamera);
       document.removeEventListener('visibilitychange', hidden);
-      renderer.current?.destroy();
+      // An unmounted canvas is detached by now; a mounted one is reused by the next renderer and needs its context.
+      if (element.isConnected) renderer.current?.destroy();
+      else renderer.current?.releaseContext();
       renderer.current = null;
     };
   }, [onStatus]);

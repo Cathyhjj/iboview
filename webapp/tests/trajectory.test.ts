@@ -27,6 +27,10 @@ describe('XYZ trajectories',()=>{
     const parsed=parseXYZTrajectory(frame('energy=-2 Hartree')+frame('E=-1.5 Eh')+frame('energy=-12')+frame('energy_Hartree=-1D0'));
     expect(trajectoryEnergy(parsed.frames)).toEqual({unit:'Hartree',values:[0,.5,undefined,1]});
   });
+  it('labels molar energies with their conventional unit spelling',()=>{
+    expect(trajectoryEnergy(parseXYZTrajectory(frame('energy=-2 kJ/mol')+frame('E=-1 KJ/MOL')).frames)).toEqual({unit:'kJ/mol',values:[0,1]});
+    expect(trajectoryEnergy(parseXYZTrajectory(frame('energy=-2 kcal/mol')+frame('E=-1 KCAL/mol')).frames)?.unit).toBe('kcal/mol');
+  });
   it('does not mix incompatible energy units in a curve',()=>{
     const parsed=parseXYZTrajectory(frame('energy=-2 eV')+frame('energy=-1 Hartree'));
     expect(trajectoryEnergy(parsed.frames)).toBeUndefined();

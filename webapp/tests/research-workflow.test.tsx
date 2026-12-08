@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ComparisonStudio, type ResearchView } from '../src/components/ComparisonStudio';
+import { MoleculeViewer } from '../src/components/NativeMoleculeViewer';
 import { TrajectoryControls } from '../src/components/TrajectoryControls';
 import { DEFAULT_MOLECULE_APPEARANCE } from '../src/lib/molecule-appearance';
 import { DEFAULT_DISPLAY_PREFERENCES } from '../src/lib/display-preferences';
@@ -15,16 +16,18 @@ import { normalizeWorkspace } from '../src/lib/workspace-state';
 import { parseXYZTrajectory } from '../src/lib/trajectory';
 import type { CameraState } from '../src/lib/camera-state';
 
-const engines=vi.hoisted(()=>[] as {camera:CameraState;listener?:()=>void}[]);
+const engines=vi.hoisted(()=>[] as {camera:CameraState;listener?:()=>void;destroyed:number;released:number}[]);
 vi.mock('../src/render/NativeIboRenderer',()=>({NativeIboRenderer:class {
   camera:CameraState={rotation:[0,0,0,1],center:[0,0,0],pan:[0,0],halfHeight:4,fittedHalfHeight:4,cameraDistance:50};
   listener?:()=>void;
+  destroyed=0;released=0;
   constructor(){engines.push(this);}
   setCameraChangeListener(listener:()=>void){this.listener=listener;}
   getCameraState(){return structuredClone(this.camera);}
   restoreCameraState(camera:CameraState){this.camera=structuredClone(camera);return true;}
   orient(){this.listener?.();}
-  fit(){} resize(){} render(){} destroy(){} setTheme(){} setBackground(){} setLightIntensity(){} setDepthOpacity(){}
+  destroy(){this.destroyed++;} releaseContext(){this.destroy();this.released++;}
+  fit(){} resize(){} render(){} setTheme(){} setBackground(){} setLightIntensity(){} setDepthOpacity(){}
   setMeshes(){} setAuxiliaryMesh(){} setMaterial(){} setSpinning(){} setInteractionMode(){} setOrbitalColors(){}
 }}));
 let root:Root,container:HTMLDivElement;
@@ -61,6 +64,22 @@ describe('research workflow interactions',()=>{
     await click('Close');await click('Compare & batch export');await ready();
     expect(engines.at(-1)?.camera.rotation).toEqual([0,.6,0,.8]);
     expect(engines.at(-1)?.camera.halfHeight).toBe(2);
+  });
+  it('releases the graphics context when a viewer unmounts but keeps it while the canvas stays mounted',async()=>{
+    const settings=defaultMoleculeSettings().settings;
+    await act(async()=>root.render(<MoleculeViewer settings={settings} theme="light" persistCamera={false} onStatus={()=>{}}/>));
+    await act(async()=>root.render(<MoleculeViewer settings={settings} theme="light" persistCamera={false} onStatus={()=>{}}/>));
+    expect(engines).toHaveLength(2);
+    expect(engines[0]).toMatchObject({destroyed:1,released:0});
+    await act(async()=>root.render(<></>));
+    expect(engines[1]).toMatchObject({destroyed:1,released:1});
+  });
+  it('releases every pane context when the comparison dialog closes',async()=>{
+    await act(async()=>root.render(<ComparisonStudio capture={view} namedViews={[]} renderQuality="fast" orbitalOptions={[]} loadOrbital={async()=>view().scene}/>));
+    await click('Compare & batch export');await ready();await click('Add current view');await ready();
+    expect(engines).toHaveLength(2);
+    await click('Close');
+    expect(engines.map(engine=>engine.released)).toEqual([1,1]);
   });
   it('waits for rendering before playing a frame and cleans up its timer',async()=>{
     const trajectory=parseXYZTrajectory('1\nfirst\nH 0 0 0\n1\nsecond\nH 1 0 0\n'),onFrame=vi.fn();

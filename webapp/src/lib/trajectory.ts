@@ -15,7 +15,7 @@ function energyFromComment(comment: string): TrajectoryFrame['energy'] {
   if (!match) return;
   const value = Number(match[1].replace(/[dD]/, 'e'));
   if (!Number.isFinite(value)) throw new Error('Trajectory energy must be finite.');
-  const unit = /^(hartree|eh|ha)$/i.test(match[2]) ? 'Hartree' : /^ev$/i.test(match[2]) ? 'eV' : match[2].toLowerCase();
+  const unit = /^(hartree|eh|ha)$/i.test(match[2]) ? 'Hartree' : /^ev$/i.test(match[2]) ? 'eV' : /^kj\/mol$/i.test(match[2]) ? 'kJ/mol' : 'kcal/mol';
   return { value, unit };
 }
 
