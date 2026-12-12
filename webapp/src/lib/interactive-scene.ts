@@ -1,6 +1,7 @@
 import type { CameraState } from './camera-state';
 import type { MeshData } from '../render/geometry';
 import type { DisplaySettings } from '../types';
+import type { DepthOpacityProfile } from './depth-opacity';
 
 export interface InteractiveView {
   title: string;
@@ -9,17 +10,23 @@ export interface InteractiveView {
   isovalue: number;
   molecule: MeshData;
   orbitalMesh: MeshData;
+  auxiliaryMesh?: MeshData;
+  auxiliaryOpacity?: number;
+  background?: string;
+  lightIntensity?: number;
+  depthOpacity?: DepthOpacityProfile;
   camera: CameraState;
   aspect: number;
   theme: 'light' | 'dark';
   settings: Pick<DisplaySettings, 'material' | 'atomMaterial' | 'opacity' | 'spinning'>;
-  labels: Array<{ text: string; x: number; y: number; z: number }>;
+  labels: Array<{ text: string; x: number; y: number; z: number; depthFade?: boolean }>;
 }
 export interface PackedMesh { positions: string; normals: string; colors: string; indices: string }
-export interface PackedInteractiveView extends Omit<InteractiveView, 'molecule' | 'orbitalMesh'> {
+export interface PackedInteractiveView extends Omit<InteractiveView, 'molecule' | 'orbitalMesh' | 'auxiliaryMesh'> {
   version: 1;
   molecule: PackedMesh;
   orbitalMesh: PackedMesh;
+  auxiliaryMesh?: PackedMesh;
 }
 
 function encode(values: Float32Array | Uint32Array): string {
@@ -49,5 +56,6 @@ export function unpackMesh(mesh: PackedMesh): MeshData {
     colors: decode(mesh.colors, false) as Float32Array, indices: decode(mesh.indices, true) as Uint32Array };
 }
 export function packInteractiveView(view: InteractiveView): PackedInteractiveView {
-  return { ...view, version: 1, molecule: packMesh(view.molecule), orbitalMesh: packMesh(view.orbitalMesh) };
+  return { ...view, version: 1, molecule: packMesh(view.molecule), orbitalMesh: packMesh(view.orbitalMesh),
+    auxiliaryMesh: view.auxiliaryMesh ? packMesh(view.auxiliaryMesh) : undefined };
 }

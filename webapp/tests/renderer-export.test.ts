@@ -60,6 +60,16 @@ function outputFixture(drawImage = vi.fn()) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('PNG export resolution', () => {
+  it('keeps the perspective view and projected annotations unchanged through a 4x transparent export', () => {
+    const { renderer } = exportFixture();
+    renderer.restoreCameraState({...renderer.getCameraState(), projection:'perspective', perspectiveDistance:22});
+    const camera = renderer.getCameraState(), projected = renderer.project({x:2,y:3,z:-1});
+    outputFixture();
+    const output = renderer.exportCanvas({scale:4,transparentBackground:true});
+    expect([output.width,output.height]).toEqual([3840,2160]);
+    expect(renderer.getCameraState()).toEqual(camera);
+    expect(renderer.project({x:2,y:3,z:-1})).toEqual(projected);
+  });
   it.each([
     [1, 800, 600],
     [2, 1600, 1200],
@@ -81,6 +91,7 @@ describe('PNG export resolution', () => {
     const alongX = renderer.project({ x: 2, y: -2, z: 3 });
     const alongY = renderer.project({ x: 1, y: -1, z: 3 });
     expect(alongX[0] - origin[0]).toBeCloseTo(origin[1] - alongY[1], 8);
+    expect(renderer.projectSphere({ x: 1, y: -2, z: 3 }, 1)[2]).toBeCloseTo(alongX[0] - origin[0], 8);
   });
 
   it('preserves the reduced viewport aspect and projected annotations through an enlarged export', () => {

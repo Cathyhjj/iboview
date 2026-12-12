@@ -68,6 +68,11 @@ describe('portable IboView projects', () => {
     invalid.scene.xyz = '1\nIron\nFe 1 0 0\n';
     expect(() => parseProject(JSON.stringify(invalid))).toThrow(/do not match/);
   });
+  it('preserves perspective projection and lens distance in saved projects', () => {
+    const original = snapshot('xyz');
+    original.camera = {...original.camera, projection:'perspective', perspectiveDistance:22};
+    expect(parseProject(serializeProject(original)).camera).toEqual(original.camera);
+  });
   it.each(['xyz', 'cube', 'demo'] as const)('round trips %s data, appearance, camera and theme without network access', kind => {
     const fetch = vi.fn(() => { throw new Error('No network allowed'); });
     vi.stubGlobal('fetch', fetch);

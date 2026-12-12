@@ -69,6 +69,15 @@ describe('per-molecule camera persistence', () => {
 });
 
 describe('camera state validation', () => {
+  it('roundtrips perspective while preserving the shape of legacy orthographic views', () => {
+    const storage = memoryStorage();
+    const perspective = { ...view, projection: 'perspective' as const, perspectiveDistance: 22 };
+    saveCameraState(key, perspective, storage);
+    expect(loadCameraState(key, storage)).toEqual(perspective);
+    expect(normalizeCameraState(view)).toEqual(view);
+    expect(normalizeCameraState({ ...view, projection: 'orthographic' })).toEqual(view);
+    expect(normalizeCameraState({ ...view, projection: 'perspective' })?.projection).toBe('perspective');
+  });
   it('normalizes rotation while preserving translation, scale, and native zoom extremes', () => {
     expect(normalizeCameraState({ ...view, rotation: [0, 0, 0, 5] })?.rotation).toEqual([0, 0, 0, 1]);
     for (const factor of [1 / 30, 1, 20]) {
@@ -80,7 +89,8 @@ describe('camera state validation', () => {
   it.each([
     { rotation: [0, 0, 0, 0] }, { rotation: [0, 1, 0] }, { center: [NaN, 0, 0] },
     { pan: ['1', 0] }, { halfHeight: 0 }, { fittedHalfHeight: Infinity },
-    { cameraDistance: -1 }, { halfHeight: 1000 },
+    { cameraDistance: -1 }, { halfHeight: 1000 }, { projection: 'fisheye' },
+    { perspectiveDistance: 0 }, { perspectiveDistance: Infinity },
   ])('rejects unusable camera fields %j', patch => {
     expect(normalizeCameraState({ ...view, ...patch })).toBeUndefined();
   });

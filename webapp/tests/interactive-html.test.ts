@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createInteractiveHTML, iframeEmbedCode, interactiveFileName } from '../src/lib/interactive-html';
-import { packMesh, unpackMesh, type InteractiveView } from '../src/lib/interactive-scene';
+import { packInteractiveView, packMesh, unpackMesh, type InteractiveView } from '../src/lib/interactive-scene';
 
 const mesh = { positions: new Float32Array([1.25, -2.5, 3e-8]), normals: new Float32Array([0, 1, 0]),
   colors: new Float32Array([.2, .5, .9, .34]), indices: new Uint32Array([0, 65537, 4294967295]) };
@@ -10,6 +10,12 @@ const view: InteractiveView = { title: 'Benzene π orbital', source: 'benzene.xm
   aspect: 1.6, theme: 'dark', settings: { material: 'extra', atomMaterial: 'soft', opacity: .55, spinning: true }, labels: [{text:'C1',x:1,y:2,z:3}] };
 
 describe('interactive molecular export', () => {
+  it('embeds the perspective camera for the standalone viewer', () => {
+    const camera = {...view.camera,projection:'perspective' as const,perspectiveDistance:22};
+    const html = createInteractiveHTML({...view,camera}, '', '', '');
+    const raw = html.match(/<script id="iboview-scene" type="application\/json">([\s\S]*?)<\/script>/)![1];
+    expect(JSON.parse(raw).camera).toEqual(camera);
+  });
   it('roundtrips exact float32 colors, coordinates and full uint32 indices including typed-array subviews', () => {
     const result = unpackMesh(packMesh({ ...mesh, positions: new Float32Array([99, ...mesh.positions, 99]).subarray(1,4) }));
     expect(result).toEqual(mesh);
@@ -41,6 +47,18 @@ describe('interactive molecular export', () => {
     expect(code).toContain('sandbox="allow-scripts"');
     expect(code).not.toContain('allow-same-origin');
     expect(code).toContain('title="&quot; onload=&quot;bad"');
+  });
+  it('roundtrips optional auxiliary geometry and scene lighting without changing legacy files', () => {
+    const decorated = packInteractiveView({ ...view, auxiliaryMesh: mesh, auxiliaryOpacity: .27,
+      background: '#e8f1fa', lightIntensity: .8, depthOpacity: {enabled:true,near:1,middle:.6,far:.1,middleDepth:.3} });
+    expect(unpackMesh(decorated.auxiliaryMesh!)).toEqual(mesh);
+    expect(decorated.auxiliaryOpacity).toBe(.27);
+    expect(decorated.background).toBe('#e8f1fa');
+    expect(decorated.lightIntensity).toBe(.8);
+    expect(decorated.depthOpacity).toEqual({enabled:true,near:1,middle:.6,far:.1,middleDepth:.3});
+    const old = packInteractiveView(view);
+    expect(old.version).toBe(1);
+    expect(JSON.parse(JSON.stringify(old)).auxiliaryMesh).toBeUndefined();
   });
   it('rejects a broken bundle that would terminate the executable script', () => {
     expect(() => createInteractiveHTML(view, '</script>', '', '')).toThrow(/terminator/);

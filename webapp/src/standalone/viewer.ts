@@ -10,7 +10,11 @@ try {
   if (data.version !== 1) throw new Error('This molecular view uses an unsupported file version.');
   const engine = new NativeIboRenderer(canvas);
   engine.setMeshes(unpackMesh(data.molecule), unpackMesh(data.orbitalMesh));
+  if (data.auxiliaryMesh) engine.setAuxiliaryMesh(unpackMesh(data.auxiliaryMesh), data.auxiliaryOpacity ?? .3);
   engine.setTheme(data.theme);
+  if (data.background) engine.setBackground(data.background);
+  engine.setLightIntensity(data.lightIntensity ?? 1);
+  engine.setDepthOpacity(data.depthOpacity);
   engine.setMaterial(data.settings.material, data.settings.opacity, data.settings.atomMaterial);
   let rotating = data.settings.spinning;
   function drawLabels() {
@@ -21,6 +25,7 @@ try {
     context.scale(labels.width / Math.max(1, canvas.clientWidth), labels.height / Math.max(1, canvas.clientHeight));
     context.font = '500 11px Figtree, sans-serif';
     for (const atom of data.labels) {
+      context.globalAlpha = atom.depthFade === false ? 1 : engine.opacityAt(atom);
       const [x, y] = engine.project(atom);
       if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
       const width = context.measureText(atom.text).width;

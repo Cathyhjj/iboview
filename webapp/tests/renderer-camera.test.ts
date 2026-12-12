@@ -9,6 +9,7 @@ function cameraFixture() {
     canvas: { width: 800, height: 600, clientWidth: 800, clientHeight: 600 },
     quaternion: [0, 0, 0, 1], center: [0, 0, 0], pan: [0, 0],
     halfHeight: 5, fittedHalfHeight: 5, cameraDistance: 60,
+    projection: 'orthographic', perspectiveDistance: 18,
     bounds: { min: [-3, -3, -3], max: [3, 3, 3] },
     frame: 0, lastTime: 0, spinning: false, destroyed: false, contextLost: false,
     render,
@@ -19,6 +20,57 @@ function cameraFixture() {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('renderer camera state', () => {
+  it('switches projection while retaining the focal plane, orientation and zoom', () => {
+    const { renderer } = cameraFixture();
+    const original = renderer.getCameraState(), changed = vi.fn();
+    renderer.setCameraChangeListener(changed);
+    const focalPoint = renderer.project({ x: 1, y: 1, z: 0 });
+    renderer.setProjection('perspective');
+    expect(changed).toHaveBeenCalledOnce();
+    expect(renderer.project({ x: 1, y: 1, z: 0 })).toEqual(focalPoint);
+    expect(renderer.project({ x: 1, y: 1, z: 6 })[0] - 400).toBeCloseTo((focalPoint[0] - 400) * 1.5);
+    expect(renderer.project({ x: 1, y: 1, z: -6 })[0] - 400).toBeCloseTo((focalPoint[0] - 400) * .75);
+    expect(renderer.getCameraState()).toEqual({ ...original, projection: 'perspective', perspectiveDistance: 18 });
+    renderer.setProjection('orthographic');
+    expect(renderer.getCameraState()).toEqual(original);
+    expect(renderer.project({ x: 1, y: 1, z: 6 })).toEqual(focalPoint);
+  });
+
+  it.each(['orthographic', 'perspective'] as const)('matches GPU projection for rotated and panned %s labels', projection => {
+    const { renderer } = cameraFixture();
+    renderer.restoreCameraState({ ...renderer.getCameraState(), projection, perspectiveDistance: 18,
+      rotation: [0, .6, 0, .8], pan: [.7, -.4], center: [1, -2, 3] });
+    const { view, projection: matrix } = (renderer as unknown as { matrices(): { view: Float32Array; projection: Float32Array } }).matrices();
+    const transform = (m: Float32Array, p: number[]) => [0,1,2,3].map(row => p.reduce((sum,n,column) => sum + n*m[column*4+row], 0));
+    const point = { x: 2, y: 3, z: -1 }, clip = transform(matrix, transform(view, [point.x, point.y, point.z, 1]));
+    const expected = [(clip[0]/clip[3]+1)*400, (1-clip[1]/clip[3])*300];
+    const actual = renderer.project(point);
+    actual.forEach((n,i)=>expect(n).toBeCloseTo(expected[i], 4));
+  });
+
+  it('picks the front sphere using an off-axis perspective ray and omits clipped points', () => {
+    const { renderer } = cameraFixture(); renderer.setProjection('perspective');
+    const front = {x:3,y:1,z:3}, back = {x:4.5,y:1.5,z:-4.5};
+    const [x,y] = renderer.project(front);
+    const first = renderer.pickSphere(front,.8,x,y), second = renderer.pickSphere(back,1.5,x,y);
+    expect(first).toBeCloseTo(Math.hypot(3,1,15)-.8);
+    expect(first!).toBeLessThan(second!);
+    expect(renderer.pickSphere(front,.8,0,0)).toBeUndefined();
+    for (const z of [18,19,-19]) {
+      expect(renderer.project({x:0,y:0,z}).every(Number.isNaN)).toBe(true);
+      expect(renderer.pickSphere({x:0,y:0,z},.01,400,300)).toBeUndefined();
+    }
+  });
+
+  it('retains perspective distance during aspect-ratio reframing and legacy restore resets projection', () => {
+    const { renderer } = cameraFixture(); renderer.setProjection('perspective');
+    const camera = renderer.getCameraState();
+    renderer.restoreCameraState({...camera, halfHeight:camera.halfHeight*2, fittedHalfHeight:camera.fittedHalfHeight*2});
+    expect(renderer.getCameraState().perspectiveDistance).toBe(18);
+    const {projection: _projection, perspectiveDistance: _distance, ...legacy} = camera;
+    renderer.restoreCameraState(legacy);
+    expect(renderer.getCameraState()).toEqual(legacy);
+  });
   it('returns independent snapshots and restores the complete projected view without notifying', () => {
     const { renderer, render } = cameraFixture();
     const changed = vi.fn();

@@ -5,9 +5,11 @@ import peelSource from '../../../shader/pixel5_orb_dp.glsl?raw';
 import combineSource from '../../../shader/pixel5_combine_dp.glsl?raw';
 import passSource from '../../../shader/vertex5_pass.glsl?raw';
 import antialiasSource from '../../../shader/pixel5_fakeAA2.glsl?raw';
-import { normalizeCameraState, type CameraState } from '../lib/camera-state';
+import { normalizeCameraState, type CameraState, type CameraProjection } from '../lib/camera-state';
 import { cropTransparentCanvas } from '../lib/png-crop';
 import type { MeshData } from './geometry';
+import { DEFAULT_DEPTH_OPACITY, normalizeDepthOpacity, depthOpacityAt, type DepthOpacityProfile } from '../lib/depth-opacity';
+import { depthOpacityPeelSource } from './depth-opacity-shader';
 
 type Vec3 = [number, number, number];
 type Quaternion = [number, number, number, number];
@@ -22,26 +24,43 @@ interface Program { handle: WebGLProgram; uniforms: Map<string, WebGLUniformLoca
 
 const PRELUDE = '#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n';
 const PEEL_LAYERS = 12;
+const DEPTH_OPACITY_LAYERS = 32;
 // Each export pixel needs three color buffers, two depth buffers and canvas copies.
 const MAX_EXPORT_PIXELS = 32 * 1024 * 1024;
 const BACKGROUNDS: Record<RendererTheme, Vec3> = { light: [1, 1, 1], dark: [9 / 255, 9 / 255, 11 / 255] };
 // The browser's theme supplies the fog target; desktop shader files stay intact.
-const themedCommonSource = 'uniform vec3 BackgroundColor;\n' + commonSource.replace(
+const themedCommonSource = `uniform vec3 BackgroundColor;
+uniform float LightIntensity;
+uniform bool PerspectiveProjection;
+uniform vec4 CameraDepth;
+float fog_depth() {
+  if (!PerspectiveProjection) return gl_FragCoord.z;
+  float eyeDepth = CameraDepth.x * CameraDepth.y / (CameraDepth.y - gl_FragCoord.z * (CameraDepth.y - CameraDepth.x));
+  return 0.98 / 1.98 + (eyeDepth - CameraDepth.z) / (1.98 * CameraDepth.w);
+}
+` + commonSource.replace(
   'return mix(color.xyz, vec3(1.0,1.0,1.0), rz);',
   'return mix(color.xyz, BackgroundColor, rz);',
-);
+).replace('FadeWidth * (gl_FragCoord.z - 0.5)', 'FadeWidth * (fog_depth() - 0.5)')
+  .replace('color.xyz = fade_base_color(color.xyz);', 'color.xyz = fade_base_color(color.xyz * LightIntensity);');
 // Filter premultiplied RGBA, using the current backdrop only for edge detection.
-const exportAntialiasSource = 'uniform bool TransparentBackground;\nuniform vec3 BackgroundColor;\n' + antialiasSource
+const exportAntialiasSource = 'uniform bool TransparentBackground;\nuniform bool CompositeBackground;\nuniform vec3 BackgroundColor;\n' + antialiasSource
   .replace(/\b(\d+\.\d*)f\b/g, '$1')
   .replace('return rgb.y * (0.587/0.299) + rgb.x;', `
     vec3 visible = rgb.rgb;
-    if (TransparentBackground) visible += BackgroundColor * (1.0 - rgb.a);
+    if (TransparentBackground || CompositeBackground) visible += BackgroundColor * (1.0 - rgb.a);
     return visible.y * (0.587/0.299) + visible.x;`)
   .replace('fragColor = vec4(fxaaMain());', `
     fragColor = fxaaMain();
     if (TransparentBackground) {
         fragColor.rgb = fragColor.a > 0.0 ? fragColor.rgb / fragColor.a : vec3(0.0);
+    } else if (CompositeBackground) {
+        fragColor.rgb += BackgroundColor * (1.0 - fragColor.a);
+        fragColor.a = 1.0;
     }`);
+const depthCombineSource = 'uniform bool FrontToBack;\n' + combineSource
+  .replace('abs(vLayerColor.w) < 1e-2', 'FrontToBack ? vLayerColor.w <= 0.0 : abs(vLayerColor.w) < 1e-2')
+  .replace('color = vLayerColor;', 'color = FrontToBack ? vec4(vLayerColor.rgb * vLayerColor.a, vLayerColor.a) : vLayerColor;');
 const MATERIALS: Record<MaterialPreset, { atom: number[]; orbital: number[] }> = {
   shiny: { atom: [0.04, 0.46, 0.34, 0.80], orbital: [0.04, 0.50, 0.34, 0.78] },
   soft: { atom: [0.28, 0.52, 0.20, -0.5], orbital: [0.26, 0.52, 0.40, -0.5] },
@@ -74,11 +93,18 @@ export class NativeIboRenderer {
   private readonly gl: WebGL2RenderingContext;
   private readonly opaqueProgram: Program;
   private readonly peelProgram: Program;
+  private readonly depthOpacityProgram: Program;
   private readonly combineProgram: Program;
   private readonly antialiasProgram: Program;
   private readonly quad: GpuMesh;
   private opaque?: GpuMesh;
   private transparent?: GpuMesh;
+  private auxiliary?: GpuMesh;
+  private auxiliaryOpacity = 0.3;
+  private lightIntensity = 1;
+  private depthOpacity: DepthOpacityProfile = { ...DEFAULT_DEPTH_OPACITY };
+  private sceneDepth: [number, number] = [0, 1];
+  private interactionMode: 'rotate' | 'select' | 'measure' = 'rotate';
   private bounds: Bounds = { min: [-3, -3, -3], max: [3, 3, 3] };
   private targets: Target[] = [];
   private center: Vec3 = [0, 0, 0];
@@ -87,6 +113,8 @@ export class NativeIboRenderer {
   private halfHeight = 5;
   private fittedHalfHeight = 5;
   private cameraDistance = 100 * 0.529177;
+  private projection: CameraProjection = 'orthographic';
+  private perspectiveDistance = 5 / Math.tan(17.5 * Math.PI / 180);
   private preset: MaterialPreset = 'extra';
   private atomPreset: MaterialPreset = 'extra';
   private opacity = 0.55;
@@ -97,7 +125,6 @@ export class NativeIboRenderer {
   private contextLost = false;
   private lastTime = 0;
   private cameraChangeListener?: () => void;
-  private interactionMode: 'rotate' | 'select' = 'rotate';
   private pointer?: { id: number; x: number; y: number; startX: number; startY: number; dragging: boolean; pan: boolean };
   private readonly listeners: Array<[string, EventListener]> = [];
 
@@ -108,7 +135,8 @@ export class NativeIboRenderer {
     this.gl = gl;
     this.opaqueProgram = this.makeProgram(vertexSource, themedCommonSource + '\n' + opaqueSource);
     this.peelProgram = this.makeProgram(vertexSource, themedCommonSource + '\n' + peelSource);
-    this.combineProgram = this.makeProgram(passSource, combineSource);
+    this.depthOpacityProgram = this.makeProgram(vertexSource, themedCommonSource + '\n' + depthOpacityPeelSource);
+    this.combineProgram = this.makeProgram(passSource, depthCombineSource);
     this.antialiasProgram = this.makeProgram(passSource, exportAntialiasSource);
     this.quad = this.makeQuad();
     this.listen('webglcontextlost', (event) => {
@@ -262,6 +290,53 @@ export class NativeIboRenderer {
     if (Number.isFinite(min[0])) this.bounds = { min, max };
   }
 
+  setAuxiliaryMesh(mesh: MeshData, opacity = 0.3) {
+    this.assertAvailable();
+    this.deleteMesh(this.auxiliary);
+    this.auxiliary = this.makeMesh(mesh);
+    this.auxiliaryOpacity = Math.max(0, Math.min(1, opacity));
+    for (let i = 0; i < mesh.positions.length; i += 3) for (let axis = 0; axis < 3; axis++) {
+      this.bounds.min[axis] = Math.min(this.bounds.min[axis], mesh.positions[i + axis]);
+      this.bounds.max[axis] = Math.max(this.bounds.max[axis], mesh.positions[i + axis]);
+    }
+  }
+
+  setInteractionMode(mode: 'rotate' | 'select' | 'measure') {
+    this.interactionMode = mode;
+  }
+
+  setBackground(hex: string) {
+    if (/^#[\da-f]{6}$/i.test(hex)) {
+      const value = Number.parseInt(hex.slice(1), 16);
+      this.background = [(value >> 16 & 255) / 255, (value >> 8 & 255) / 255, (value & 255) / 255];
+    }
+  }
+
+  setLightIntensity(intensity: number) {
+    this.lightIntensity = Number.isFinite(intensity) ? Math.max(0.3, Math.min(1.8, intensity)) : 1;
+  }
+
+  setDepthOpacity(profile: unknown) {
+    this.depthOpacity = normalizeDepthOpacity(profile);
+  }
+
+  private depthRange(): [number, number] {
+    let near = Infinity, far = -Infinity;
+    for (const x of [this.bounds.min[0], this.bounds.max[0]])
+      for (const y of [this.bounds.min[1], this.bounds.max[1]])
+        for (const z of [this.bounds.min[2], this.bounds.max[2]]) {
+          const depth = -this.viewPoint({ x, y, z })[2];
+          near = Math.min(near, depth); far = Math.max(far, depth);
+        }
+    return [near, Math.max(near + .00001, far)];
+  }
+
+  opacityAt(point: { x: number; y: number; z: number }): number {
+    if (!this.depthOpacity?.enabled) return 1;
+    const [near, far] = this.depthRange();
+    return depthOpacityAt(this.depthOpacity, (-this.viewPoint(point)[2] - near) / (far - near));
+  }
+
   setMaterial(preset: MaterialPreset, opacity: number, atomPreset: MaterialPreset = preset) {
     this.preset = preset;
     this.atomPreset = atomPreset;
@@ -283,6 +358,7 @@ export class NativeIboRenderer {
 
   getCameraState(): CameraState {
     return {
+      ...(this.projection === 'perspective' ? { projection: this.projection, perspectiveDistance: this.perspectiveDistance } : {}),
       rotation: [...this.quaternion], center: [...this.center], pan: [...this.pan],
       halfHeight: this.halfHeight, fittedHalfHeight: this.fittedHalfHeight, cameraDistance: this.cameraDistance,
     };
@@ -297,12 +373,21 @@ export class NativeIboRenderer {
     this.halfHeight = state.halfHeight;
     this.fittedHalfHeight = state.fittedHalfHeight;
     this.cameraDistance = state.cameraDistance;
+    this.projection = state.projection ?? 'orthographic';
+    this.perspectiveDistance = state.perspectiveDistance ?? state.fittedHalfHeight / Math.tan(17.5 * Math.PI / 180);
     this.render();
     return true;
   }
 
   setCameraChangeListener(listener?: () => void) {
     this.cameraChangeListener = listener;
+  }
+
+  setProjection(projection: CameraProjection) {
+    if (projection === this.projection) return;
+    this.projection = projection;
+    this.render();
+    this.cameraChangeListener?.();
   }
 
   fit(bounds: Bounds = this.bounds) {
@@ -312,6 +397,7 @@ export class NativeIboRenderer {
     this.fittedHalfHeight = radius * 1.15 / Math.min(1, aspect);
     this.halfHeight = this.fittedHalfHeight;
     this.cameraDistance = Math.max(100 * 0.529177, radius * 6);
+    this.perspectiveDistance = this.fittedHalfHeight / Math.tan(17.5 * Math.PI / 180);
     this.pan = [0, 0];
   }
 
@@ -422,19 +508,35 @@ export class NativeIboRenderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
+  private cameraParameters() {
+    const distance = this.projection === 'perspective' ? this.perspectiveDistance : this.cameraDistance;
+    return { distance, near: .02 * distance, far: 2 * distance,
+      halfWidth: this.halfHeight * this.canvas.width / this.canvas.height };
+  }
+
+  private viewPoint(point: { x: number; y: number; z: number }): Vec3 {
+    const normal = normalMatrix(this.quaternion);
+    const delta = [point.x - this.center[0], point.y - this.center[1], point.z - this.center[2]];
+    return [normal[0] * delta[0] + normal[3] * delta[1] + normal[6] * delta[2] + this.pan[0],
+      normal[1] * delta[0] + normal[4] * delta[1] + normal[7] * delta[2] + this.pan[1],
+      normal[2] * delta[0] + normal[5] * delta[1] + normal[8] * delta[2] - this.cameraParameters().distance];
+  }
+
   private matrices() {
     const normal = normalMatrix(this.quaternion);
+    const { distance, near, far, halfWidth } = this.cameraParameters();
     const translation = [0, 1, 2].map(row => -normal[row] * this.center[0] - normal[3 + row] * this.center[1] - normal[6 + row] * this.center[2]);
     const view = new Float32Array([normal[0], normal[1], normal[2], 0, normal[3], normal[4], normal[5], 0,
-      normal[6], normal[7], normal[8], 0, translation[0] + this.pan[0], translation[1] + this.pan[1], translation[2] - this.cameraDistance, 1]);
-    const halfWidth = this.halfHeight * this.canvas.width / this.canvas.height;
-    const near = 0.02 * this.cameraDistance, far = 2 * this.cameraDistance;
-    const projection = new Float32Array([1 / halfWidth, 0, 0, 0, 0, 1 / this.halfHeight, 0, 0,
-      0, 0, -2 / (far - near), 0, 0, 0, -(far + near) / (far - near), 1]);
+      normal[6], normal[7], normal[8], 0, translation[0] + this.pan[0], translation[1] + this.pan[1], translation[2] - distance, 1]);
+    const projection = this.projection === 'perspective'
+      ? new Float32Array([distance / halfWidth, 0, 0, 0, 0, distance / this.halfHeight, 0, 0,
+        0, 0, -(far + near) / (far - near), -1, 0, 0, -2 * near * far / (far - near), 0])
+      : new Float32Array([1 / halfWidth, 0, 0, 0, 0, 1 / this.halfHeight, 0, 0,
+        0, 0, -2 / (far - near), 0, 0, 0, -(far + near) / (far - near), 1]);
     return { normal, view, projection };
   }
 
-  private draw(mesh: GpuMesh | undefined, program: Program, transparent: boolean) {
+  private draw(mesh: GpuMesh | undefined, program: Program, transparent: boolean, opacity = this.opacity, auxiliary = false) {
     if (!mesh?.count) return;
     const gl = this.gl;
     gl.useProgram(program.handle);
@@ -442,13 +544,23 @@ export class NativeIboRenderer {
     gl.uniformMatrix4fv(this.uniform(program, 'mView'), false, view);
     gl.uniformMatrix4fv(this.uniform(program, 'mProj'), false, projection);
     gl.uniformMatrix3fv(this.uniform(program, 'mNorm'), false, normal);
-    const registers = transparent ? MATERIALS[this.preset].orbital : MATERIALS[this.atomPreset].atom;
+    const { near, far, distance } = this.cameraParameters();
+    gl.uniform1i(this.uniform(program, 'PerspectiveProjection'), Number(this.projection === 'perspective'));
+    gl.uniform4f(this.uniform(program, 'CameraDepth'), near, far, distance, this.cameraDistance);
+    const registers = auxiliary ? MATERIALS.soft.atom : transparent ? MATERIALS[this.preset].orbital : MATERIALS[this.atomPreset].atom;
     registers.forEach((value, index) => gl.uniform1f(this.uniform(program, `ShaderReg${index}`), value));
+    gl.uniform1f(this.uniform(program, 'LightIntensity'), this.lightIntensity);
     gl.uniform1f(this.uniform(program, 'FadeWidth'), 9);
     gl.uniform1f(this.uniform(program, 'FadeBias'), 0);
     gl.uniform3f(this.uniform(program, 'BackgroundColor'), ...this.background);
-    gl.uniform4f(this.uniform(program, 'DiffuseColor'), 1, 1, 1, transparent ? this.opacity : 1);
-    if (transparent) gl.uniform1i(this.uniform(program, 'Depth1'), 0);
+    gl.uniform4f(this.uniform(program, 'DiffuseColor'), 1, 1, 1, transparent ? opacity : 1);
+    if (transparent || program === this.depthOpacityProgram) gl.uniform1i(this.uniform(program, 'Depth1'), 0);
+    if (program === this.depthOpacityProgram) {
+      const profile = this.depthOpacity;
+      gl.uniform2f(this.uniform(program, 'SceneDepth'), ...this.sceneDepth);
+      gl.uniform4f(this.uniform(program, 'OpacityProfile'), profile.near, profile.middle, profile.far, profile.middleDepth);
+      gl.uniform1i(this.uniform(program, 'OpaqueSurface'), Number(!transparent));
+    }
     gl.bindVertexArray(mesh.vao);
     gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_INT, 0);
   }
@@ -457,6 +569,8 @@ export class NativeIboRenderer {
     if (this.destroyed || this.contextLost) return;
     this.resize(scale);
     const gl = this.gl, [first, second, accumulation] = this.targets;
+    const depthOpacity = this.depthOpacity?.enabled ?? false;
+    if (depthOpacity) this.sceneDepth = this.depthRange();
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, null);
@@ -468,39 +582,49 @@ export class NativeIboRenderer {
     gl.cullFace(gl.BACK);
     gl.frontFace(gl.CCW);
     gl.bindFramebuffer(gl.FRAMEBUFFER, first.framebuffer);
-    if (transparentBackground) gl.clearColor(0, 0, 0, 0);
+    if (transparentBackground || depthOpacity) gl.clearColor(0, 0, 0, 0);
     else gl.clearColor(...this.background, 1);
-    gl.clearDepth(1);
+    gl.clearDepth(depthOpacity ? 0 : 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    this.draw(this.opaque, this.opaqueProgram, false);
+    if (!depthOpacity) this.draw(this.opaque, this.opaqueProgram, false);
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, first.framebuffer);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, accumulation.framebuffer);
     gl.blitFramebuffer(0, 0, this.canvas.width, this.canvas.height, 0, 0, this.canvas.width, this.canvas.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
 
-    if (this.transparent?.count && this.opacity > 0) {
+    if (depthOpacity || (this.transparent?.count && this.opacity > 0) || (this.auxiliary?.count && this.auxiliaryOpacity > 0)) {
       let previous = first, next = second;
-      for (let layer = 0; layer < PEEL_LAYERS; layer++) {
+      const program = depthOpacity ? this.depthOpacityProgram : this.peelProgram;
+      // Keep the nearest layers when dense transparent structures exceed the budget.
+      for (let layer = 0; layer < (depthOpacity ? DEPTH_OPACITY_LAYERS : PEEL_LAYERS); layer++) {
         gl.bindTexture(gl.TEXTURE_2D, null);
         gl.bindFramebuffer(gl.FRAMEBUFFER, next.framebuffer);
         gl.disable(gl.BLEND);
         gl.enable(gl.DEPTH_TEST);
         gl.depthMask(true);
-        gl.depthFunc(gl.GEQUAL);
+        gl.depthFunc(depthOpacity ? gl.LESS : gl.GEQUAL);
         gl.clearColor(0, 0, 0, 0);
-        gl.clearDepth(0);
+        gl.clearDepth(depthOpacity ? 1 : 0);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         gl.bindTexture(gl.TEXTURE_2D, previous.depth!);
-        this.draw(this.transparent, this.peelProgram, true);
+        if (depthOpacity) this.draw(this.opaque, program, false);
+        if (this.opacity > 0) this.draw(this.transparent, program, true);
+        if (this.auxiliaryOpacity > 0) {
+          gl.disable(gl.CULL_FACE);
+          this.draw(this.auxiliary, program, true, this.auxiliaryOpacity, true);
+          gl.enable(gl.CULL_FACE);
+        }
 
         gl.bindTexture(gl.TEXTURE_2D, null);
         gl.bindFramebuffer(gl.FRAMEBUFFER, accumulation.framebuffer);
         gl.disable(gl.DEPTH_TEST);
         gl.depthMask(false);
         gl.enable(gl.BLEND);
-        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        if (depthOpacity) gl.blendFuncSeparate(gl.ONE_MINUS_DST_ALPHA, gl.ONE, gl.ONE_MINUS_DST_ALPHA, gl.ONE);
+        else gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
         gl.useProgram(this.combineProgram.handle);
         gl.bindTexture(gl.TEXTURE_2D, next.color);
         gl.uniform1i(this.uniform(this.combineProgram, 'LayerColor'), 0);
+        gl.uniform1i(this.uniform(this.combineProgram, 'FrontToBack'), Number(depthOpacity));
         gl.bindVertexArray(this.quad.vao);
         gl.drawArrays(gl.TRIANGLES, 0, this.quad.count);
         [previous, next] = [next, previous];
@@ -519,6 +643,7 @@ export class NativeIboRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.uniform1i(this.uniform(this.antialiasProgram, 'SourceImage'), 0);
     gl.uniform1i(this.uniform(this.antialiasProgram, 'TransparentBackground'), transparentBackground ? 1 : 0);
+    gl.uniform1i(this.uniform(this.antialiasProgram, 'CompositeBackground'), Number(depthOpacity));
     gl.uniform3f(this.uniform(this.antialiasProgram, 'BackgroundColor'), ...this.background);
     gl.uniform1f(this.uniform(this.antialiasProgram, 'FilterStepH'), 1 / this.canvas.width);
     gl.uniform1f(this.uniform(this.antialiasProgram, 'FilterStepV'), 1 / this.canvas.height);
@@ -528,38 +653,41 @@ export class NativeIboRenderer {
     gl.bindVertexArray(null);
   }
 
-  setInteractionMode(mode: 'rotate' | 'select') {
-    this.interactionMode = mode;
-  }
-
   project(point: { x: number; y: number; z: number }): [number, number] {
-    const normal = normalMatrix(this.quaternion);
-    const delta = [point.x - this.center[0], point.y - this.center[1], point.z - this.center[2]];
-    const x = normal[0] * delta[0] + normal[3] * delta[1] + normal[6] * delta[2] + this.pan[0];
-    const y = normal[1] * delta[0] + normal[4] * delta[1] + normal[7] * delta[2] + this.pan[1];
-    const halfWidth = this.halfHeight * this.canvas.width / this.canvas.height;
-    return [(x / halfWidth + 1) * this.canvas.clientWidth / 2, (1 - y / this.halfHeight) * this.canvas.clientHeight / 2];
+    const [x, y, z] = this.viewPoint(point);
+    const { distance, near, far, halfWidth } = this.cameraParameters();
+    if (-z < near || -z > far) return [NaN, NaN];
+    const scale = this.projection === 'perspective' ? distance / -z : 1;
+    return [(x * scale / halfWidth + 1) * this.canvas.clientWidth / 2, (1 - y * scale / this.halfHeight) * this.canvas.clientHeight / 2];
   }
 
-  projectSphere(point: { x: number; y: number; z: number }, radius: number): [number, number, number] {
-    return [...this.project(point), radius * this.canvas.clientHeight / (2 * this.halfHeight)];
+  projectSphere(point: { x: number; y: number; z: number }, radius: number): [number, number, number, number] {
+    const [x, y] = this.project(point);
+    const z = this.viewPoint(point)[2], { distance } = this.cameraParameters();
+    const scale = this.projection === 'perspective' ? distance / -z : 1;
+    return [x, y, radius * scale * this.canvas.clientHeight / (2 * this.halfHeight), z + distance];
   }
 
-  /** Distance to the front sphere intersection along the orthographic screen ray. */
+  /** Intersect the screen ray with the sphere, returning distance from the camera. */
   pickSphere(point: { x: number; y: number; z: number }, radius: number, x: number, y: number): number | undefined {
-    const normal = normalMatrix(this.quaternion);
-    const delta = [point.x - this.center[0], point.y - this.center[1], point.z - this.center[2]];
-    const px = normal[0] * delta[0] + normal[3] * delta[1] + normal[6] * delta[2] + this.pan[0];
-    const py = normal[1] * delta[0] + normal[4] * delta[1] + normal[7] * delta[2] + this.pan[1];
-    const pz = normal[2] * delta[0] + normal[5] * delta[1] + normal[8] * delta[2];
-    const halfWidth = this.halfHeight * this.canvas.width / this.canvas.height;
+    const { distance, halfWidth, near, far } = this.cameraParameters();
     const sx = (2 * x / this.canvas.clientWidth - 1) * halfWidth;
     const sy = (1 - 2 * y / this.canvas.clientHeight) * this.halfHeight;
-    const discriminant = radius * radius - (sx - px) ** 2 - (sy - py) ** 2;
+    const perspective = this.projection === 'perspective';
+    const origin = perspective ? [0, 0, 0] : [sx, sy, 0];
+    const ray = perspective ? [sx, sy, -distance] : [0, 0, -1];
+    const length = Math.hypot(...ray), direction = ray.map(n => n / length);
+    const center = this.viewPoint(point), offset = origin.map((n, i) => n - center[i]);
+    const b = offset.reduce((sum, n, i) => sum + n * direction[i], 0);
+    const discriminant = b * b - offset.reduce((sum, n) => sum + n * n, 0) + radius * radius;
     if (discriminant < 0) return;
-    const distance = this.cameraDistance - pz - Math.sqrt(discriminant);
-    if (!Number.isFinite(distance) || distance < .02 * this.cameraDistance || distance > 2 * this.cameraDistance) return;
-    return distance;
+    const t = -b - Math.sqrt(discriminant), depth = -(origin[2] + t * direction[2]);
+    if (depth < near || depth > far) return;
+    if (this.depthOpacity?.enabled) {
+      const [front, back] = this.depthRange();
+      if (depthOpacityAt(this.depthOpacity, (depth - front) / (back - front)) === 0) return;
+    }
+    return t;
   }
 
   exportCanvas(options: PNGExportOptions = {}): HTMLCanvasElement {
@@ -595,9 +723,10 @@ export class NativeIboRenderer {
     this.listeners.forEach(([type, listener]) => this.canvas.removeEventListener(type, listener));
     this.deleteMesh(this.opaque);
     this.deleteMesh(this.transparent);
+    this.deleteMesh(this.auxiliary);
     this.deleteMesh(this.quad);
     this.deleteTargets();
-    for (const program of [this.opaqueProgram, this.peelProgram, this.combineProgram, this.antialiasProgram]) this.gl.deleteProgram(program.handle);
+    for (const program of [this.opaqueProgram, this.peelProgram, this.depthOpacityProgram, this.combineProgram, this.antialiasProgram]) this.gl.deleteProgram(program.handle);
     this.destroyed = true;
   }
 
