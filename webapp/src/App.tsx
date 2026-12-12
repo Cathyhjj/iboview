@@ -1,28 +1,25 @@
-import { parseCrystal } from './lib/crystal';
-import { normalizeWorkspace, type WorkspaceState } from './lib/workspace-state';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   Atom, Upload, Download, ChevronRight, RotateCcw, Play, Pause, Plus, Minus,
   Eye, SlidersHorizontal, X, FileText, Info, Hexagon, Layers3, ArrowUpRight,
-  Check, MousePointer2, LoaderCircle, ShieldCheck, Moon, Sun, Save, Copy, Trash2, FolderOpen,
+  Undo2, Redo2, PanelLeftClose, PanelRightClose, Ruler, Check, MousePointer2, LoaderCircle, ShieldCheck, Moon, Sun, Save, Copy, Trash2, FolderOpen,
 } from 'lucide-react';
 import { InteractiveExportControl } from './components/InteractiveExportControl';
 import { McpControl } from './components/McpControl';
 import { useMcp } from './mcp/useMcp';
-import { MoleculeViewer, type ViewerHandle } from './components/NativeMoleculeViewer';
+import { MoleculeViewer, type CameraResetRequest, type ViewerHandle } from './components/NativeMoleculeViewer';
 import { OrbitalColorControl } from './components/OrbitalColorControl';
 import { MolecularAppearanceControl } from './components/MolecularAppearanceControl';
-import { LocalAppearance } from './components/StructureTools';
-import './components/atom-selection.css';
 import { RenderQualityControl } from './components/RenderQualityControl';
 import { loadRenderQuality, saveRenderQuality } from './lib/render-quality-storage';
 import { ProjectLibrary } from './components/ProjectLibrary';
-import { DEFAULT_MOLECULE_APPEARANCE, normalizeMoleculeAppearance, readMoleculeAppearance, REPRESENTATIONS } from './lib/molecule-appearance';
+import { DEFAULT_MOLECULE_APPEARANCE, normalizeMoleculeAppearance, readMoleculeAppearance } from './lib/molecule-appearance';
 import { formulaFor, parseCube, parseXYZ, type ParsedCube } from './lib/importers';
 import { DEFAULT_ORBITAL_COLORS, orbitalPhaseColors } from './lib/orbital-colors';
 import { loadOrbitalColors } from './lib/orbital-color-storage';
 import { DEFAULT_DISPLAY_PREFERENCES, loadDisplayPreferences } from './lib/display-preferences';
 import { applyMoleculeViewPreferences, loadMoleculeViewPreferences, moleculeViewPreferences, saveMoleculeViewPreferences } from './lib/molecule-view-preferences';
+import { defaultMoleculeSettings, importedOrbitalRange } from './lib/molecule-defaults';
 import { loadDemoOrbital, loadDemoSelection, loadRememberedDemo, saveDemoSelection } from './lib/demo-selection-storage';
 import { cameraKeyForStructure } from './lib/camera-storage';
 import { loadOrbitalSurfacePreferences, restoreOrbitalSurfacePreferences, saveOrbitalSurfacePreferences } from './lib/orbital-surface-storage';
@@ -34,8 +31,12 @@ import { canonicalConfigContents, loadSavedConfigs, savedConfigName, saveSavedCo
   uniqueSavedConfigName, upsertSavedConfig } from './lib/saved-configs';
 import { chooseOpenFile, chooseProjectFile, downloadProject, ensureProjectWritePermission, isFilePickerCancellation,
   supportsOpenPicker, supportsSavePicker, writeProjectFile, type ProjectFileHandle } from './lib/project-files';
-import type { CameraState } from './lib/camera-state';
+import type { CameraState, CameraProjection } from './lib/camera-state';
 import type { DemoManifest, DisplaySettings, Scene } from './types';
+import { parseCrystal, expandCrystal } from './lib/crystal';
+import { DepthOpacityControl } from './components/DepthOpacityControl';
+import { normalizeWorkspace, remapWorkspace, measurement, type WorkspaceState } from './lib/workspace-state';
+import { SceneObjects, SelectionTools, LocalAppearance, CrystalTools, PolyhedraTools, type ObjectTarget } from './components/StructureTools';
 import { ComparisonStudio, type ResearchView } from './components/ComparisonStudio';
 import { NamedViewsControl } from './components/NamedViewsControl';
 import { CoordinationTool } from './components/CoordinationTool';
@@ -60,10 +61,6 @@ const DEFAULTS: DisplaySettings = {
   ...orbitalPhaseColors(DEFAULT_ORBITAL_COLORS),
 };
 const formatValue = (value: number) => value > 0 && (value < 0.001 || value >= 100) ? value.toExponential(2) : value.toFixed(3);
-const importedRange = (peak: number) => {
-  const max = peak > 0 ? peak * 0.95 : 1;
-  return { min: max / 1000, max };
-};
 
 function Formula({ value }: { value: string }) {
   return <>{value.split(/(\d+)/).map((part, i) => /^\d+$/.test(part) ? <sub key={i}>{part}</sub> : part)}</>;
@@ -82,53 +79,15 @@ export default function App() {
     document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
   const [manifest, setManifest] = useState<DemoManifest>();
   const [scene, setScene] = useState<Scene>();
-  const renderedScene = useMemo(() => scene?.trajectory ? { ...scene, structure: scene.trajectory.frames[scene.trajectoryFrame ?? 0] } : scene, [scene]);
-  const changeFrame=useCallback((index:number)=>{
-    setScene(previous=>previous?.trajectory ? {...previous,trajectoryFrame:Math.max(0,Math.min(previous.trajectory.frames.length-1,index))} : previous);
-    setRenderStatus('loading');
-  },[]);
-
   const [renderQuality, setRenderQuality] = useState(loadRenderQuality);
+  const [projection, setProjection] = useState<CameraProjection>('orthographic');
   const [settings, setSettings] = useState<DisplaySettings>(() => ({ ...DEFAULTS, ...readMoleculeAppearance(), ...loadDisplayPreferences() }));
   const surfaceKey = useMemo(() => scene ? cameraKeyForStructure(scene.structure.atoms) : undefined, [scene?.structure]);
   const hasVolume = !!scene?.volume;
-  const [appearanceTab, setAppearanceTab] = useState<'molecule' | 'orbital'>('molecule');
+  const [appearanceTab, setAppearanceTab] = useState<ObjectTarget>('molecule');
   const [colors, setColors] = useState(() => loadOrbitalColors());
-  const [atomEdits, setAtomEdits] = useState(() => ({
-    past: [] as WorkspaceState[], present: normalizeWorkspace(null), future: [] as WorkspaceState[],
-  }));
-  const workspace = atomEdits.present;
+  const [workspace, setWorkspace] = useState(() => normalizeWorkspace(null));
   const [selectedAtoms, setSelectedAtoms] = useState<number[]>([]);
-  const [interactionMode, setInteractionMode] = useState<'rotate' | 'select'>('rotate');
-  const [pauseRequest, setPauseRequest] = useState(0);
-  const [atomFilter, setAtomFilter] = useState('');
-  function selectAtoms(indices: number[]) {
-    setSelectedAtoms(indices);
-    setAppearanceTab('molecule');
-  }
-  function resetAtomEdits(value?: WorkspaceState, atomCount?: number) {
-    setAtomEdits({ past: [], present: normalizeWorkspace(value, atomCount), future: [] });
-    setSelectedAtoms([]);
-    setAtomFilter('');
-  }
-  function changeAtomAppearance(patch: Partial<WorkspaceState>) {
-    setAtomEdits(previous => {
-      const next = normalizeWorkspace({ ...previous.present, ...patch }, renderedScene?.structure.atoms.length);
-      if (JSON.stringify(next) === JSON.stringify(previous.present)) return previous;
-      return { past: [...previous.past.slice(-59), previous.present], present: next, future: [] };
-    });
-  }
-  function restoreAtomEdit(direction: 'undo' | 'redo') {
-    setAtomEdits(previous => {
-      if (direction === 'undo') {
-        const present = previous.past.at(-1);
-        return present ? { past: previous.past.slice(0, -1), present, future: [...previous.future, previous.present] } : previous;
-      }
-      const present = previous.future.at(-1);
-      return present ? { past: [...previous.past, previous.present], present, future: previous.future.slice(0, -1) } : previous;
-    });
-  }
-
   const [namedViews, setNamedViews] = useState<NamedView[]>([]);
   const namedViewsKey = useRef('');
   useEffect(() => {
@@ -140,11 +99,86 @@ export default function App() {
     setNamedViews(views);
     if(surfaceKey)try{saveNamedViews(surfaceKey,views);}catch{setError('Views are available in this session; browser storage is full. Save a project to retain them.');}
   }
+  const [interactionMode, setInteractionMode] = useState<'rotate' | 'select' | 'measure'>('rotate');
+  const [pauseRequest, setPauseRequest] = useState(0);
+  const [inspectorTab, setInspectorTab] = useState<'object' | 'scene'>('object');
+  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const [rightCollapsed, setRightCollapsed] = useState(false);
+  const exportDialog = useRef<HTMLDialogElement>(null);
+  const [exportDimensions, setExportDimensions] = useState<[number, number]>([0, 0]);
+  const renderedScene = useMemo(() => scene?.crystal
+    ? { ...scene, structure: expandCrystal(scene.crystal, workspace.repeats) }
+    : scene?.trajectory ? { ...scene, structure:scene.trajectory.frames[scene.trajectoryFrame ?? 0] } : scene, [scene, workspace.repeats[0], workspace.repeats[1], workspace.repeats[2]]);
+  const changeFrame=useCallback((index:number)=>{
+    setScene(previous=>previous?.trajectory ? {...previous,trajectoryFrame:Math.max(0,Math.min(previous.trajectory.frames.length-1,index))} : previous);
+    setRenderStatus('loading');
+  },[]);
+  type EditSnapshot = { settings: DisplaySettings; colors: typeof colors; workspace: WorkspaceState; theme: typeof theme };
+  const history = useRef<EditSnapshot[]>([]), future = useRef<EditSnapshot[]>([]);
+  const previousEdit = useRef<{ key?: string; text: string; value: EditSnapshot } | undefined>(undefined);
+  const historyApplying = useRef(false);
+  const [historyRevision, setHistoryRevision] = useState(0);
+  const editState = JSON.stringify({ settings, colors, workspace, theme });
+  useEffect(() => {
+    const value = JSON.parse(editState) as EditSnapshot;
+    const previous = previousEdit.current;
+    if (!previous || previous.key !== scene?.key) { history.current = []; future.current = []; }
+    else if (!historyApplying.current && previous.text !== editState) {
+      history.current = [...history.current.slice(-59), previous.value]; future.current = [];
+    }
+    historyApplying.current = false;
+    previousEdit.current = { key: scene?.key, text: editState, value };
+    setHistoryRevision(n => n + 1);
+  }, [editState, scene?.key]);
+  function restoreEdit(direction: 'undo' | 'redo') {
+    const source = direction === 'undo' ? history.current : future.current;
+    const destination = direction === 'undo' ? future.current : history.current;
+    const value = source.pop();
+    if (!value) return;
+    if (scene?.crystal && renderedScene && value.workspace.repeats.join() !== workspace.repeats.join()) {
+      const atoms = expandCrystal(scene.crystal, value.workspace.repeats).atoms;
+      setSelectedAtoms(remapWorkspace({ ...workspace, hiddenAtoms: selectedAtoms }, renderedScene.structure.atoms, atoms).hiddenAtoms);
+      setCameraResetRequest({ key: cameraKeyForStructure(atoms), revision: Date.now() });
+    }
+    destination.push(JSON.parse(editState)); historyApplying.current = true;
+    if (hasVolume && surfaceKey) saveOrbitalSurfacePreferences(surfaceKey, value.settings);
+    setSettings(value.settings); setColors(value.colors); setWorkspace(value.workspace); setTheme(value.theme);
+  }
+  function changeWorkspace(patch: Partial<WorkspaceState>) {
+    setWorkspace(previous => normalizeWorkspace({ ...previous, ...patch }, renderedScene?.structure.atoms.length));
+  }
+  function selectAtoms(indices: number[]) {
+    setSelectedAtoms(indices); setAppearanceTab('molecule'); setInspectorTab('object'); setRightCollapsed(false);
+  }
+  function chooseTarget(target: ObjectTarget) {
+    setAppearanceTab(target); setInspectorTab('object'); setRightCollapsed(false);
+    if (target !== 'molecule') setSelectedAtoms([]);
+  }
+  function changeRepeats(repeats: [number, number, number]) {
+    if (!scene?.crystal || !renderedScene) return;
+    try {
+      const structure = expandCrystal(scene.crystal, repeats);
+      const next = remapWorkspace(workspace, renderedScene.structure.atoms, structure.atoms);
+      const selection = remapWorkspace({ ...workspace, hiddenAtoms: selectedAtoms }, renderedScene.structure.atoms, structure.atoms).hiddenAtoms;
+      setWorkspace({ ...next, repeats }); setSelectedAtoms(selection); setError('');
+      setCameraResetRequest({ key: cameraKeyForStructure(structure.atoms), revision: Date.now() });
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to expand this crystal.'); }
+  }
+  function exportSelection() {
+    const atoms = selectedAtoms.map(index => renderedScene?.structure.atoms[index]).filter(atom => !!atom);
+    if (!atoms.length) return;
+    const text = `${atoms.length}\nSelected atoms from ${scene?.name} · Å\n${atoms.map(atom => `${atom.element} ${atom.x} ${atom.y} ${atom.z}`).join('\n')}\n`;
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+    const link = document.createElement('a'); link.href = url; link.download = `${scene?.name ?? 'structure'}-selection.xyz`; link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
 
   const [appearanceFallback] = useState(() => moleculeViewPreferences(settings, colors));
   const [busy, setBusy] = useState(true);
+  const [resettingMolecule, setResettingMolecule] = useState(false);
   const [error, setError] = useState('');
   const [renderError, setRenderError] = useState('');
+  const [renderNotice, setRenderNotice] = useState('');
   const [renderStatus, setRenderStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [pendingId, setPendingId] = useState('');
   const [pendingDemo, setPendingDemo] = useState('');
@@ -178,6 +212,7 @@ export default function App() {
   const [configError, setConfigError] = useState('');
   const [removeConfigName, setRemoveConfigName] = useState('');
   const [initialCamera, setInitialCamera] = useState<CameraState>();
+  const [cameraResetRequest, setCameraResetRequest] = useState<CameraResetRequest>();
   const input = useRef<HTMLInputElement>(null);
   const viewer = useRef<ViewerHandle>(null);
   const about = useRef<HTMLDialogElement>(null);
@@ -189,6 +224,7 @@ export default function App() {
   const projectHandle = useRef<ProjectFileHandle | undefined>(undefined);
   const embeddedDemo = useRef<{ manifest: DemoManifest; volumes: Record<string, ParsedCube>; key: string } | undefined>(undefined);
   const fileOperation = useRef(false);
+  const resetCompletion = useRef(false);
   const request = useRef(0);
   const projectListRequest = useRef(0);
   const loadDemo = useRef(createDemoLoader());
@@ -222,6 +258,7 @@ export default function App() {
   }
 
   function restoreProject(project: ProjectSnapshot, name: string, key: string, id?: string, handle?: ProjectFileHandle) {
+    setCameraResetRequest(undefined);
     embeddedDemo.current = project.manifest && project.volumes
       ? { manifest: project.manifest, volumes: project.volumes, key } : undefined;
     projectHandle.current = handle;
@@ -234,7 +271,7 @@ export default function App() {
     setInitialCamera(project.camera);
     setColors(project.colors);
     setSettings(project.settings);
-    resetAtomEdits(project.workspace, project.scene.structure.atoms.length);
+    setWorkspace(normalizeWorkspace(project.workspace)); setSelectedAtoms([]); setAppearanceTab('molecule');
     if (project.scene.volume) saveOrbitalSurfacePreferences(cameraKeyForStructure(project.scene.structure.atoms), project.settings);
     setTheme(project.theme);
     setScene({ ...project.scene, key });
@@ -242,7 +279,7 @@ export default function App() {
   }
 
   async function openSavedProject(id: string) {
-    if (fileOperation.current) return;
+    if (fileOperation.current || resettingMolecule) return;
     const ticket = ++request.current;
     fileOperation.current = true;
     setProjectLibraryBusy(true);
@@ -353,11 +390,20 @@ export default function App() {
   const update = <K extends keyof DisplaySettings,>(key: K, value: DisplaySettings[K]) => changeSettings({ [key]: value });
   const onRenderStatus = useCallback((status: 'loading' | 'ready' | 'error', message?: string) => {
     setRenderStatus(status);
-    setRenderError(message ?? '');
+    setRenderError(status === 'error' ? message ?? '' : '');
+    setRenderNotice(status === 'ready' ? message ?? '' : '');
+    if (status !== 'loading') {
+      setResettingMolecule(false);
+      if (status === 'ready' && resetCompletion.current) {
+        setToast('Current molecule reset to defaults. Other molecules’ saved settings are unchanged.');
+      }
+      resetCompletion.current = false;
+    }
   }, []);
 
   async function showDemo(id = 'benzene', orbitalId?: string, canApply?: () => boolean, bundled = false) {
-    if (fileOperation.current) return;
+    if (fileOperation.current || resettingMolecule) return;
+    setCameraResetRequest(undefined);
     const ticket = ++request.current;
     const rememberedOrbital = orbitalId ?? loadDemoOrbital(id);
     setBusy(true);
@@ -378,7 +424,7 @@ export default function App() {
         : await loadDemo.current(id, orbitalId);
       if (ticket !== request.current || (canApply && !canApply())) return;
       if (scene?.kind !== 'demo' || manifest?.id !== id || (bundled && embedded)) {
-        resetAtomEdits();
+        setWorkspace(normalizeWorkspace(null)); setSelectedAtoms([]); setAppearanceTab('molecule');
         projectHandle.current = undefined;
         embeddedDemo.current = undefined;
         setBrowserProjectId(undefined);
@@ -402,6 +448,53 @@ export default function App() {
       if (ticket === request.current) setError(cause instanceof Error ? cause.message : 'The demo could not be loaded.');
     } finally {
       if (ticket === request.current) { setBusy(false); setPendingId(''); setPendingDemo(''); }
+    }
+  }
+
+  async function resetCurrentMolecule() {
+    if (!scene || !surfaceKey || busy || saving || configBusy || fileOperation.current || renderStatus !== 'ready') return;
+    const ticket = ++request.current;
+    setCameraResetRequest(undefined);
+    setBusy(true);
+    setError('');
+    try {
+      let nextScene = scene.trajectory ? {...scene,trajectoryFrame:0} : scene;
+      let nextManifest = manifest;
+      const embedded = embeddedDemo.current;
+      if (scene.kind === 'demo' && manifest) {
+        setPendingId(manifest.defaultOrbitalId);
+        if (embedded?.key === scene.key) {
+          const chosen = embedded.manifest.orbitals.find(item => item.id === embedded.manifest.defaultOrbitalId);
+          if (!chosen || !embedded.volumes[chosen.id]) throw new Error('The project does not contain its default orbital.');
+          nextScene = { ...scene, volume: embedded.volumes[chosen.id], orbital: chosen };
+        } else {
+          const loaded = await loadDemo.current(manifest.id, manifest.defaultOrbitalId);
+          nextManifest = loaded.manifest;
+          nextScene = { ...scene, structure: loaded.structure, volume: loaded.volume, orbital: loaded.orbital };
+        }
+      }
+      if (ticket !== request.current) return;
+      const defaults = defaultMoleculeSettings(nextScene, nextManifest);
+      const key = cameraKeyForStructure(nextScene.structure.atoms);
+      setResettingMolecule(true);
+      resetCompletion.current = true;
+      saveMoleculeViewPreferences(key, moleculeViewPreferences(defaults.settings, defaults.colors));
+      saveOrbitalSurfacePreferences(key, defaults.settings);
+      if (nextScene.kind === 'demo' && nextManifest && !embedded) {
+        saveDemoSelection({ demoId: nextManifest.id, orbitalId: nextScene.orbital?.id });
+      }
+      setInitialCamera(undefined);
+      setColors(defaults.colors);
+      setSettings(defaults.settings);
+      setWorkspace(normalizeWorkspace(null)); setSelectedAtoms([]);
+      setManifest(nextManifest);
+      setScene(nextScene);
+      setCameraResetRequest({ key, revision: ticket });
+      setRenderStatus('loading');
+    } catch (cause) {
+      if (ticket === request.current) setError(cause instanceof Error ? cause.message : 'The molecule settings could not be reset.');
+    } finally {
+      if (ticket === request.current) { setBusy(false); setPendingId(''); }
     }
   }
 
@@ -441,10 +534,13 @@ Cl 0 0 .5
 Cl .5 .5 .5
 `;
     await importFile(new File([cif], 'NaCl.cif', { type: 'text/plain' }), undefined, false, canApply);
+    if (canApply && !canApply()) return;
+    setWorkspace(previous => ({ ...previous, bondDistanceLimit: 3, polyhedraCutoff: 3 }));
   }
 
   async function importFile(file?: File, handle?: ProjectFileHandle, fromPicker = false, canApply?: () => boolean) {
-    if (!file || (fileOperation.current && !fromPicker)) return;
+    if (!file || resettingMolecule || (fileOperation.current && !fromPicker)) return;
+    setCameraResetRequest(undefined);
     fileOperation.current = true;
     const ticket = ++request.current;
     setBusy(true);
@@ -481,26 +577,26 @@ Cl .5 .5 .5
       }
       if (file.size > 35 * 1024 * 1024) throw new Error('This preview supports molecular files up to 35 MB. Use a smaller Cube grid.');
       const isCrystal = ['cif', 'vasp', 'poscar'].includes(extension ?? '') || /^(POSCAR|CONTCAR)$/i.test(file.name);
-      if (!isCrystal && !['cube', 'cub', 'xyz'].includes(extension ?? '')) throw new Error('Choose an IboView project, Cube, XYZ, CIF or POSCAR file.');
+      if (!isCrystal && !['cube', 'cub', 'xyz'].includes(extension ?? '')) throw new Error('Open an IboView project, XYZ, Cube, CIF or POSCAR file.');
       const text = await file.text();
       if (canApply && !canApply()) return;
       const crystal = isCrystal ? parseCrystal(text, extension === 'cif' ? 'cif' : 'poscar') : undefined;
       const volume = !isCrystal && extension !== 'xyz' ? parseCube(text) : undefined;
-      const frames = extension === 'xyz' ? parseXYZTrajectory(text) : undefined;
+      const frames = !isCrystal && extension === 'xyz' ? parseXYZTrajectory(text) : undefined;
       const trajectory = frames && frames.frames.length > 1 ? frames : undefined;
-      const structure = crystal ? { atoms: crystal.atoms, xyz: `${crystal.atoms.length}\nCrystal unit cell; angstroms\n${crystal.atoms.map(a => `${a.element} ${a.x} ${a.y} ${a.z}`).join('\n')}\n` } : volume ?? frames?.frames[0] ?? parseXYZ(text);
+      const structure = crystal ? expandCrystal(crystal, [1, 1, 1]) : volume ?? frames?.frames[0] ?? parseXYZ(text);
       if (ticket !== request.current || (canApply && !canApply())) return;
       projectHandle.current = undefined;
       embeddedDemo.current = undefined;
       setBrowserProjectId(undefined);
       setProjectName('');
       setManifest(undefined);
-      resetAtomEdits();
       setInitialCamera(undefined);
       setScene({ key: `local-${ticket}`, name: file.name.replace(/\.[^.]+$/, ''), fileName: file.name,
-        kind: crystal ? 'crystal' : volume ? 'cube' : 'xyz', formula: formulaFor(structure.atoms), structure, volume, crystal, trajectory, trajectoryFrame: 0 });
+        kind: crystal ? 'crystal' : volume ? 'cube' : 'xyz', formula: formulaFor(structure.atoms), structure, volume, crystal, trajectory, trajectoryFrame:0 });
+      setWorkspace(normalizeWorkspace(null)); setSelectedAtoms([]); setAppearanceTab('molecule');
       const peak = volume ? Math.max(Math.abs(volume.range[0]), Math.abs(volume.range[1])) : 0;
-      const range = importedRange(peak);
+      const range = importedOrbitalRange(peak);
       const key = cameraKeyForStructure(structure.atoms);
       const savedSurface = volume ? loadOrbitalSurfacePreferences(key) : undefined;
       const savedAppearance = loadMoleculeViewPreferences(key) ?? appearanceFallback;
@@ -536,7 +632,7 @@ Cl .5 .5 .5
   function projectSnapshot(): ProjectSnapshot {
     const camera = viewer.current?.getCameraState();
     if (!scene || !camera) throw new Error('The view is not ready to save. Wait for the molecule to finish rendering.');
-    return { scene, settings: viewerSettings, colors, camera, theme, namedViews, workspace, manifest: scene.kind === 'demo' ? manifest : undefined };
+    return { scene, settings: viewerSettings, colors, camera, theme, workspace, namedViews, manifest: scene.kind === 'demo' ? manifest : undefined };
   }
 
   async function projectContents(snapshot: ProjectSnapshot) {
@@ -751,11 +847,11 @@ Cl .5 .5 .5
 
   const isDemo = scene?.kind === 'demo';
   const peak = scene?.volume ? Math.max(Math.abs(scene.volume.range[0]), Math.abs(scene.volume.range[1])) : 1;
-  const isoMax = isDemo ? 0.12 : importedRange(peak).max;
-  const isoMin = isDemo ? manifest?.isovalueMin ?? 0.015 : importedRange(peak).min;
+  const isoMax = isDemo ? 0.12 : importedOrbitalRange(peak).max;
+  const isoMin = isDemo ? manifest?.isovalueMin ?? 0.015 : importedOrbitalRange(peak).min;
   const isoPosition = Math.max(0, Math.min(1, (isoMax - settings.isovalue) / (isoMax - isoMin)));
   const noSurface = hasVolume && settings.isovalue > peak;
-  const ready = renderStatus === 'ready' && !busy && !configBusy;
+  const ready = renderStatus === 'ready' && !busy && !configBusy && !resettingMolecule;
   const phaseColors = useMemo(() => orbitalPhaseColors(colors), [colors]);
   const viewerSettings = useMemo(() => ({ ...settings, ...phaseColors, orbitalGradient: phaseColors.orbitalGradient }), [settings, phaseColors]);
   const selectedDemo = pendingDemo || (isDemo ? manifest?.id : '') || '';
@@ -765,8 +861,9 @@ Cl .5 .5 .5
     scene: renderedScene, manifest, viewer, settings: viewerSettings, workspace, colors, theme, renderQuality,
     interactionMode, selectedAtoms, isoMin, isoMax, renderStatus, renderError, error,
     sceneRequest: request.current,
-    get busy() { return busy || saving || configBusy || projectLibraryBusy || fileOperation.current; },
-    changeSettings, changeWorkspace: changeAtomAppearance, setColors, setTheme, selectAtoms, setInteractionMode,
+    get busy() { return busy || resettingMolecule || saving || configBusy || projectLibraryBusy || fileOperation.current; },
+    changeSettings, changeWorkspace, setColors, setTheme, selectAtoms, setInteractionMode,
+    setMeasureMode: () => setInteractionMode('measure'),
     setFrame: index => { setPauseRequest(n => n + 1); changeFrame(index); },
     setOrbital: showDemo,
     loadStructure: (file, canApply) => importFile(file, undefined, false, canApply),
@@ -791,12 +888,12 @@ Cl .5 .5 .5
     return {...scene,volume,orbital};
   }
 
-  return <div className="app-shell" style={{ '--positive': phaseColors.positiveColor, '--negative': phaseColors.negativeColor } as CSSProperties}>
+  return <div className={`app-shell structure-workspace${leftCollapsed ? ' left-collapsed' : ''}${rightCollapsed ? ' right-collapsed' : ''}`} style={{ '--positive': phaseColors.positiveColor, '--negative': phaseColors.negativeColor } as CSSProperties}>
     <header className="app-header">
       <a className="brand" href="./" aria-label="IboView home"><span className="brand-mark"><Atom size={25} strokeWidth={1.6} /></span>
         <span>Ibo<span className="brand-light">View</span></span><span className="preview-badge">WEB PREVIEW</span>
       </a>
-      <div className="header-center"><span>Workspace</span><ChevronRight size={13} /><strong>Molecular orbitals</strong></div>
+      <div className="header-center"><span>Workspace</span><ChevronRight size={13} /><strong>{scene?.crystal ? 'Crystal studio' : 'Structure studio'}</strong></div>
       <div className="header-actions">
         {mcp && <McpControl {...mcp} />}
         <button className="theme-toggle" aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to night mode'}
@@ -809,30 +906,17 @@ Cl .5 .5 .5
 
     <main className="page-body">
       <section className="page-heading">
-        <div><div className="eyebrow">A CLOSER LOOK AT CHEMICAL BONDING</div><h1>Molecular workspace<span className="title-dot">.</span></h1>
-          <p>Explore a molecule. Discover the orbitals behind its bonds.</p></div>
+        <div className="workspace-title"><h1>{projectName || scene?.name || 'Structure studio'}</h1><p>Molecules · clusters · crystals</p></div>
         <div className="heading-actions">
           <button className="button secondary" aria-label="Open saved projects" disabled={saving || busy || configBusy || projectLibraryBusy}
             onClick={() => { projectLibraryDialog.current?.showModal(); void refreshSavedProjects(); }}><FolderOpen size={16} />Projects{savedProjects.length > 0 && <span className="project-count">{savedProjects.length}</span>}</button>
           <button className="button secondary" disabled={!ready || saving} onClick={() => void saveProject()} title="Save Project (⌘/Ctrl+S)">{saving ? <LoaderCircle size={16} className="loading-spin" /> : <Save size={16} />}{saving ? 'Saving…' : 'Save Project'}</button>
           <button className="button secondary" disabled={!ready || saving} onClick={() => void saveProject(true)} title="Save As (⌘/Ctrl+Shift+S)"><Copy size={16} />Save As</button>
-          <InteractiveExportControl disabled={!ready} getView={() => viewer.current?.getInteractiveView()} />
-          <div className="png-export-control" role="group" aria-label="PNG export">
-            <button className="button secondary" disabled={!ready} onClick={exportPNG}><Download size={16} />Export PNG</button>
-            <label className="png-export-resolution">Resolution
-              <select aria-label="PNG resolution" value={pngScale} onChange={event => setPngScale(pngScaleValue(event.target.value))}
-                title="Multiply the current view's pixel width and height">
-                <option value="1">1×</option><option value="2">2×</option><option value="4">4×</option>
-              </select>
-            </label>
-            <label className="png-export-option"><input type="checkbox" checked={transparentBackground}
-              onChange={event => setTransparentBackground(event.target.checked)} />Transparent background</label>
-            <label className="png-export-option" title="Requires Transparent background; removes only fully transparent margins">
-              <input type="checkbox" checked={cropTransparent} disabled={!transparentBackground}
-                onChange={event => setCropTransparent(event.target.checked)} />Crop transparent margins</label>
-          </div>
-          <button className="button primary" disabled={saving || busy || configBusy} onClick={() => void openFile()}><Upload size={16} />Open file</button>
-          <input ref={input} className="visually-hidden" type="file" accept=".xyz,.cube,.cub,.json,.cif,.poscar,.vasp" aria-label="Open molecular file or project" onChange={event => void importFile(event.target.files?.[0])} />
+          <button className="icon-button" aria-label="Undo appearance edit" title="Undo appearance edit" data-revision={historyRevision} disabled={!history.current.length || busy || saving} onClick={() => restoreEdit('undo')}><Undo2 size={17} /></button>
+          <button className="icon-button" aria-label="Redo appearance edit" title="Redo appearance edit" disabled={!future.current.length || busy || saving} onClick={() => restoreEdit('redo')}><Redo2 size={17} /></button>
+          <button className="button secondary" disabled={!ready} onClick={() => { const canvas = document.querySelector<HTMLCanvasElement>('.native-gl-canvas'); setExportDimensions([canvas?.width ?? 0, canvas?.height ?? 0]); exportDialog.current?.showModal(); }}><Download size={16} />Export</button>
+          <button className="button primary" disabled={saving || busy || configBusy || resettingMolecule} onClick={() => void openFile()}><Upload size={16} />Open file</button>
+          <input ref={input} className="visually-hidden" type="file" accept=".xyz,.cube,.cub,.cif,.vasp,.poscar,.json" aria-label="Open molecular file or project" onChange={event => void importFile(event.target.files?.[0])} />
         </div>
       </section>
 
@@ -841,60 +925,43 @@ Cl .5 .5 .5
       {error && <div className="error-banner" role="alert"><Info size={17} /><span>{error}</span><button className="icon-button" aria-label="Dismiss error" onClick={() => setError('')}><X size={16} /></button></div>}
 
       <div className="workspace">
-        <aside className="library-panel panel" aria-label="Molecule and orbitals">
-          <div className="panel-label"><Layers3 size={15} /><span>EXPLORER</span></div>
-          <div className="demo-selector">
-            <label htmlFor="demo-example">Demo example <span>{DEMOS.length} examples</span></label>
-            <select id="demo-example" value={selectedDemo} aria-describedby="demo-detail" disabled={saving || configBusy}
-              onChange={event => void showDemo(event.target.value)}>
-              <option value="" disabled>Choose an example</option>
-              {DEMOS.map(demo => <option key={demo.id} value={demo.id}>{demo.name}</option>)}
-            </select>
-            <p id="demo-detail">{pendingDemo && pendingDemo !== manifest?.id ? 'Loading example…' : demoDetail ?? 'Explore the bundled orbital examples.'}</p>
-          </div>
-          <div className="molecule-card">
-            <span className="molecule-symbol"><Hexagon size={32} strokeWidth={1.4} /><span /></span>
-            <div className="molecule-name"><h2 title={scene?.name}>{scene?.name ?? 'Benzene'}</h2><div className="formula"><span><Formula value={scene?.formula ?? 'C6H6'} /></span><span>·</span><span>{scene?.structure.atoms.length ?? 12} atoms</span></div></div>
-            {isDemo && <span className="demo-tag">DEMO</span>}
-          </div>
-          <div className="file-line"><FileText size={13} /><span title={scene?.fileName}>{scene?.fileName ?? 'benzene.xml'}</span><Check size={13} className="success-text" /></div>
-          <div className="section-divider" />
-          <div className="list-heading"><h3>{isDemo || !scene ? 'Bonding orbitals' : hasVolume ? 'Volume data' : 'Structure'}</h3><span className="count">{isDemo || !scene ? manifest?.orbitals.length ?? 5 : hasVolume ? 1 : 0}</span></div>
-          <p className="section-caption">{isDemo || !scene ? 'Intrinsic bonding orbitals · occupied' : hasVolume ? 'Imported scalar field' : 'Geometry from your local file'}</p>
+        <aside className="library-panel panel" aria-label="Scene explorer">
+          <div className="panel-label"><Layers3 size={15} /><span>SCENE</span><button className="icon-button" aria-label="Collapse scene panel" onClick={() => setLeftCollapsed(true)}><PanelLeftClose size={15} /></button></div>
+          <div className="scene-heading"><strong>{scene?.name ?? 'Loading…'}</strong><span><Formula value={scene?.formula ?? ''} /> · {renderedScene?.structure.atoms.length ?? 0} atoms</span></div>
+          <SceneObjects scene={scene} workspace={workspace} target={appearanceTab} surface={settings.surface} onTarget={chooseTarget} onWorkspace={changeWorkspace} onSurface={() => update('surface', !settings.surface)} />
+          {hasVolume && <details className="scene-section" open><summary><Layers3 size={13} />{isDemo ? 'Orbitals' : 'Volume data'}<span>{manifest?.orbitals.length ?? 1}</span></summary>
           <div className="orbital-list">
             {(isDemo || !scene) && manifest?.orbitals.map(orbital => <button key={orbital.id}
               className={`orbital-item ${scene?.orbital?.id === orbital.id ? 'selected' : ''}`}
-              title={orbital.description} disabled={saving || configBusy} aria-pressed={scene?.orbital?.id === orbital.id} onClick={() => void showDemo(manifest.id, orbital.id)}>
+              title={orbital.description} disabled={saving || configBusy || resettingMolecule} aria-pressed={scene?.orbital?.id === orbital.id} onClick={() => { chooseTarget('orbital'); void showDemo(manifest.id, orbital.id); }}>
               <span className={`orbital-glyph ${orbital.label.startsWith('σ') ? 'sigma' : ''}`} aria-hidden="true"><i /><i /></span>
               <span className="orbital-copy"><strong>{orbital.label}</strong><small>{orbitalKind(orbital)}<span>{orbital.occupation} electrons</span></small></span>
               {pendingId === orbital.id ? <LoaderCircle size={15} className="loading-spin" /> : scene?.orbital?.id === orbital.id ? <Eye size={15} /> : null}
             </button>)}
-            {scene && !isDemo && <div className="imported-item"><FileText size={20} /><div><strong>{hasVolume ? 'Scalar field' : 'Molecular geometry'}</strong><p>{hasVolume ? 'One dataset · Cube' : scene.crystal ? 'Crystal · coordinates in Å' : 'XYZ · coordinates in Å'}</p></div></div>}
+            {scene && !isDemo && <div className="imported-item"><FileText size={20} /><div><strong>{hasVolume ? 'Scalar field' : 'Molecular geometry'}</strong><p>{hasVolume ? 'One dataset · Cube' : 'XYZ · coordinates in Å'}</p></div></div>}
           </div>
-          <details className="research-section" open><summary>Research tools</summary>
+          </details>}
+          <SelectionTools atoms={renderedScene?.structure.atoms ?? []} selected={selectedAtoms} workspace={workspace} onSelect={selectAtoms} onWorkspace={changeWorkspace} onExtract={exportSelection} />
+          <details className="scene-section" open><summary>Research tools</summary>
             <ComparisonStudio capture={captureResearchView} namedViews={namedViews} renderQuality={renderQuality} orbitalOptions={manifest?.orbitals??[]} loadOrbital={researchOrbital}/>
             <CoordinationTool scene={renderedScene} settings={viewerSettings} selectedAtoms={selectedAtoms} theme={theme} renderQuality={renderQuality}/>
           </details>
-          <details className="research-section"><summary>Named views <span>{namedViews.length}</span></summary><NamedViewsControl views={namedViews} onChange={changeNamedViews} getCamera={()=>viewer.current?.getCameraState()} getCenter={()=>atomCenter(renderedScene?.structure.atoms??[])} onRestore={camera=>{update('spinning',false);viewer.current?.restoreCameraState(camera);}}/></details>
-          <button className="tool-button" disabled={busy||saving} onClick={() => void loadCrystalExample()}>NaCl crystal</button>
-          <button className="tool-button" disabled={busy||saving} onClick={()=>void importFile(new File([TRAJECTORY_EXAMPLE],'water-bending.xyz',{type:'text/plain'}))}>Water bending trajectory</button>
-          <div className="library-bottom">
-            <div className="hint-card"><Atom size={18} /><p>{isDemo || !scene ? 'One orbital, two phases. The colors show the sign of the wavefunction, not charge.' : hasVolume ? 'Colors show positive and negative field values. Field identity and units come from your calculation.' : 'XYZ contains geometry only. Open a Cube file to display a volumetric field.'}</p></div>
-            <button className="demo-link" disabled={saving || configBusy} onClick={() => void showDemo(manifest?.id)}><RotateCcw size={14} />Reload demo<ArrowUpRight size={15} /></button>
-          </div>
+          <details className="scene-section"><summary>Named views <span>{namedViews.length}</span></summary><NamedViewsControl views={namedViews} onChange={changeNamedViews} getCamera={()=>viewer.current?.getCameraState()} getCenter={()=>atomCenter(renderedScene?.structure.atoms??[])} onRestore={camera=>{update('spinning',false);viewer.current?.restoreCameraState(camera);}}/></details>
+          <details className="scene-section example-library"><summary>Example library</summary><div className="demo-selector">
+            <label htmlFor="demo-example">Load example</label><select id="demo-example" value={selectedDemo} disabled={busy || saving || configBusy} onChange={event => void showDemo(event.target.value)}><option value="" disabled>Choose an example</option>{DEMOS.map(demo => <option key={demo.id} value={demo.id}>{demo.name}</option>)}</select><p>{demoDetail}</p>
+            <button className="tool-button" disabled={busy} onClick={() => void loadCrystalExample()}>NaCl crystal</button>
+            <button className="tool-button" disabled={busy||saving} onClick={()=>void importFile(new File([TRAJECTORY_EXAMPLE],'water-bending.xyz',{type:'text/plain'}))}>Water bending trajectory</button>
+          </div></details>
+          <div className="library-bottom"><div className="file-line"><FileText size={13} /><span title={scene?.fileName}>{scene?.fileName}</span></div><p className="tool-note">XYZ · CIF · POSCAR · Cube<br />{mcp?.status === 'connected' ? 'MCP can read this structure.' : 'Local files stay in your browser.'}</p></div>
         </aside>
 
         <section className="viewport-panel panel" aria-label="Molecular viewer" data-render-state={renderStatus}>
-          <div className="viewport-header"><div className="viewport-title"><span className="tiny-dot" /><strong>IboView renderer</strong></div>
-            <div className="viewport-render-options"><span className="viewport-mode">{REPRESENTATIONS.find(item => item.id === settings.style)?.name}<span className="subtle-separator">/</span>Orthographic</span><RenderQualityControl value={renderQuality} disabled={busy || saving} onChange={value => { setRenderQuality(value); saveRenderQuality(value); }} /></div></div>
-          <div className="atom-selection-toolbar" role="group" aria-label="Interaction mode">
-            <button aria-pressed={interactionMode === 'rotate'} onClick={() => setInteractionMode('rotate')}><RotateCcw size={13} />Rotate</button>
-            <button aria-pressed={interactionMode === 'select'} onClick={() => { setInteractionMode('select'); setAppearanceTab('molecule'); update('spinning', false); }}><MousePointer2 size={13} />Select</button>
-            <span>{interactionMode === 'select' ? `${selectedAtoms.length} selected · Shift-click to add` : 'Select an atom to change its color and size'}</span>
-          </div>
+          <div className="viewport-header"><div className="viewport-title"><button className="icon-button" aria-label={leftCollapsed ? 'Show scene panel' : 'Hide scene panel'} onClick={() => setLeftCollapsed(!leftCollapsed)}><Layers3 size={15} /></button><span className="tiny-dot" /><strong>Structure studio</strong><button className="icon-button" aria-label={rightCollapsed ? 'Show properties panel' : 'Hide properties panel'} onClick={() => setRightCollapsed(!rightCollapsed)}><SlidersHorizontal size={15} /></button></div>
+            <div className="viewport-render-options"><label className="render-quality-control" title="Perspective shows depth through near/far size changes. Orthographic keeps parallel lines parallel."><span>Projection</span><select aria-label="Camera projection" value={projection} disabled={!ready} onChange={event => viewer.current?.setProjection(event.target.value as CameraProjection)}><option value="orthographic">Orthographic</option><option value="perspective">Perspective</option></select></label><RenderQualityControl value={renderQuality} disabled={busy || saving} onChange={value => { setRenderQuality(value); saveRenderQuality(value); }} /></div></div>
           <div className="viewport-stage">
-            <MoleculeViewer ref={viewer} renderQuality={renderQuality} scene={renderedScene} settings={viewerSettings} workspace={workspace} selectedAtoms={selectedAtoms} interactionMode={interactionMode} onAtomPick={(index, additive) => { if (index < 0) { if (!additive) selectAtoms([]); return; } selectAtoms(additive ? selectedAtoms.includes(index) ? selectedAtoms.filter(i => i !== index) : [...selectedAtoms, index] : [index]); }} theme={theme} initialCamera={initialCamera} cameraStorageKey={scene?.trajectory?surfaceKey:undefined} onStatus={onRenderStatus} />
-            <div className="scene-label"><span>{isDemo ? `${scene.name.toUpperCase()} / IBO` : scene?.kind === 'cube' ? 'LOCAL / CUBE' : scene?.crystal ? 'LOCAL / CRYSTAL' : scene ? 'LOCAL / XYZ' : 'BENZENE / IBO'}</span><strong>{scene?.orbital?.label ?? (hasVolume ? 'Scalar field' : scene?.name ?? 'Loading orbitals…')}</strong></div>
+            <MoleculeViewer ref={viewer} renderQuality={renderQuality} scene={renderedScene} settings={viewerSettings} workspace={workspace} selectedAtoms={selectedAtoms} interactionMode={interactionMode} onAtomPick={(index, additive) => { if (index < 0) { if (!additive) selectAtoms([]); return; } selectAtoms(additive || interactionMode === 'measure' ? selectedAtoms.includes(index) ? selectedAtoms.filter(i => i !== index) : [...selectedAtoms, index] : [index]); }} theme={theme} initialCamera={initialCamera} cameraStorageKey={scene?.trajectory?surfaceKey:undefined} cameraResetRequest={cameraResetRequest} onProjectionChange={setProjection} onStatus={onRenderStatus} />
+            <div className="scene-label"><span>{isDemo ? `${scene.name.toUpperCase()} / ${settings.surface ? 'IBO' : 'STRUCTURE'}` : scene?.kind === 'cube' ? 'LOCAL / CUBE' : scene?.crystal ? 'LOCAL / CRYSTAL' : scene ? 'LOCAL / XYZ' : 'BENZENE / IBO'}</span><strong>{hasVolume && settings.surface ? scene?.orbital?.label ?? 'Scalar field' : scene?.name ?? 'Loading structure…'}</strong></div>
+            <div className="interaction-tools" role="group" aria-label="Interaction mode">{(['rotate', 'select', 'measure'] as const).map(mode => <button key={mode} aria-pressed={interactionMode === mode} onClick={() => { setInteractionMode(mode); if (mode !== 'rotate') update('spinning', false); }}>{mode === 'rotate' ? <RotateCcw size={13} /> : mode === 'select' ? <MousePointer2 size={13} /> : <Ruler size={13} />}{mode[0].toUpperCase() + mode.slice(1)}</button>)}</div>
             <div className="viewport-tools">
               <button className="icon-button" aria-label="Zoom in" disabled={!ready} onClick={() => viewer.current?.zoom(1.15)}><Plus size={17} /></button>
               <button className="icon-button" aria-label="Zoom out" disabled={!ready} onClick={() => viewer.current?.zoom(0.87)}><Minus size={17} /></button>
@@ -902,18 +969,27 @@ Cl .5 .5 .5
               <button className="icon-button" aria-label="Reset view" disabled={!ready} onClick={() => { update('spinning', false); viewer.current?.orient('default'); }}><RotateCcw size={16} /></button>
             </div>
             {hasVolume && settings.surface && <div className="phase-legend"><span><i className="phase positive" />{isDemo ? '+ψ' : '+ value'}</span><span><i className="phase negative" />{isDemo ? '−ψ' : '− value'}</span><span className="iso-legend">±{formatValue(settings.isovalue)}</span></div>}
-            {(busy || (renderStatus === 'loading' && scene)) && <div className="loading-badge" role="status"><LoaderCircle size={14} className="loading-spin" />Preparing orbital…</div>}
-            {noSurface && <div className="viewer-notice">Lower the isovalue to see this field.</div>}
+            {(busy || (renderStatus === 'loading' && scene)) && <div className="loading-badge" role="status"><LoaderCircle size={14} className="loading-spin" />Preparing view…</div>}
+            {(noSurface || renderNotice) && <div className="viewer-notice" role="status">{renderNotice || 'Lower the isovalue to see this field.'}</div>}
             {renderError && <div className="viewer-error" role="alert"><Info size={28} /><h3>Unable to display the 3D view</h3><p>{renderError}</p><button className="button secondary" onClick={() => window.location.reload()}>Reload viewer</button></div>}
             <div className="view-controls"><button aria-label={settings.spinning ? 'Pause rotation' : 'Rotate molecule'} aria-pressed={settings.spinning} disabled={!ready} className={settings.spinning ? 'active' : ''} onClick={() => update('spinning', !settings.spinning)}>{settings.spinning ? <Pause size={14} /> : <Play size={14} />}<span>{settings.spinning ? 'Pause' : 'Rotate'}</span></button>
               <span className="control-divider" /><button disabled={!ready} onClick={() => { update('spinning', false); viewer.current?.orient('top'); }}>Top</button><button disabled={!ready} onClick={() => { update('spinning', false); viewer.current?.orient('side'); }}>Side</button><button disabled={!ready} onClick={() => { update('spinning', false); viewer.current?.orient('default'); }}>3D</button></div>
           </div>
           {scene?.trajectory&&<TrajectoryControls key={scene.key} trajectory={scene.trajectory} index={scene.trajectoryFrame??0} onFrame={changeFrame} ready={ready} pauseRequest={pauseRequest}/>}
-          <div className="viewport-footer"><span><MousePointer2 size={13} />Drag to rotate<span className="footer-dot">·</span>Scroll to zoom<span className="footer-dot">·</span>Right-drag to pan</span><span className={`render-indicator ${renderStatus === 'error' ? 'failed' : ''}`}><i />{renderStatus === 'error' ? 'WebGL unavailable' : ready ? 'Rendered locally' : 'Loading'}</span></div>
+          <div className="viewport-footer"><span><MousePointer2 size={13} />{interactionMode === 'rotate' ? 'Drag to rotate · Scroll to zoom' : interactionMode === 'measure' ? measurement(renderedScene?.structure.atoms ?? [], selectedAtoms) : `${selectedAtoms.length} selected · Shift-click to add`}</span><span className={`render-indicator ${renderStatus === 'error' ? 'failed' : ''}`}><i />{renderStatus === 'error' ? 'WebGL unavailable' : ready ? 'Rendered locally' : 'Loading'}</span></div>
         </section>
 
         <aside className="appearance-panel panel" aria-label="Display settings">
-          <div className="panel-label"><SlidersHorizontal size={15} /><span>APPEARANCE</span></div>
+          <div className="panel-label"><SlidersHorizontal size={15} /><span>PROPERTIES</span><button className="icon-button" aria-label="Collapse properties panel" onClick={() => setRightCollapsed(true)}><PanelRightClose size={15} /></button></div>
+          <div className="edit-scope"><small>EDITING</small><strong>{inspectorTab === 'scene' ? 'Whole scene' : appearanceTab === 'molecule' ? selectedAtoms.length ? `${selectedAtoms.length} selected atoms` : 'Entire structure' : appearanceTab === 'cell' ? 'Unit cell' : appearanceTab === 'polyhedra' ? 'Coordination polyhedra' : scene?.orbital?.label ?? 'Orbital surface'}</strong>{selectedAtoms.length > 0 && appearanceTab === 'molecule' && <button onClick={() => selectAtoms([])}>Clear selection</button>}</div>
+          <div className="inspector-tabs" role="tablist" aria-label="Inspector category">{(['object','scene'] as const).map(tab => <button key={tab} id={`${tab}-inspector-tab`} role="tab" aria-selected={inspectorTab === tab} aria-controls={`${tab}-inspector`} onClick={() => setInspectorTab(tab)}>{tab === 'object' ? 'Object' : 'Scene'}</button>)}</div>
+          <div id="scene-inspector" role="tabpanel" aria-labelledby="scene-inspector-tab" hidden={inspectorTab !== 'scene'}>
+            <section className="object-tools"><h3>Background & lighting</h3><label className="tool-row">Background<input type="color" aria-label="Scene background" value={workspace.background || (theme === 'dark' ? '#17171c' : '#ffffff')} onChange={event => changeWorkspace({ background: event.target.value })} /></label><button className="tool-button" onClick={() => changeWorkspace({ background: '' })}>Use theme background</button><label className="tool-slider">Light intensity <output>{workspace.lightIntensity.toFixed(2)}×</output><input aria-label="Light intensity" type="range" min=".3" max="1.8" step=".05" value={workspace.lightIntensity} onChange={event => changeWorkspace({ lightIntensity: Number(event.target.value) })} /></label><p className="tool-note">The same lighting illuminates atoms, bonds and orbitals. Each object keeps its own finish.</p></section>
+            <DepthOpacityControl value={workspace.depthOpacity} onChange={depthOpacity => changeWorkspace({ depthOpacity })} onPreview={profile => viewer.current?.previewDepthOpacity(profile)} />
+            <section className="object-tools"><h3>Camera</h3><div className="tool-actions" role="group" aria-label="Projection mode">{(["orthographic", "perspective"] as const).map(mode => <button key={mode} aria-pressed={projection === mode} disabled={!ready} onClick={() => viewer.current?.setProjection(mode)}>{mode === "orthographic" ? "Orthographic" : "Perspective"}</button>)}</div><p className="tool-note">{projection === "orthographic" ? "Parallel projection: equal sizes stay equal at different depths." : "Perspective: nearer atoms appear larger and parallel lines converge."}</p><div className="tool-actions"><button onClick={() => viewer.current?.orient('top')}>Top</button><button onClick={() => viewer.current?.orient('side')}>Side</button><button onClick={() => viewer.current?.orient('default')}>Fit / 3D</button></div></section>
+          </div>
+          <div id="object-inspector" role="tabpanel" aria-labelledby="object-inspector-tab" hidden={inspectorTab !== 'object'}>
+          <details className="saved-style-details"><summary>Saved styles</summary>
           <div className="saved-config-control">
             <label htmlFor="saved-config">Saved configs</label>
             <div className="saved-config-row">
@@ -932,23 +1008,17 @@ Cl .5 .5 .5
             <input ref={configInput} className="visually-hidden" type="file" accept=".json" aria-label="Load appearance config" onChange={event => void loadConfig(event.target.files?.[0])} />
           </div>
           <p className="config-caption">Saved in this browser. Switch in any project.</p>
-          <div className="appearance-tabs" role="tablist" aria-label="Appearance category">
-            <button id="molecule-tab" role="tab" aria-selected={appearanceTab === 'molecule'} aria-controls="molecule-appearance" tabIndex={appearanceTab === 'molecule' ? 0 : -1} onClick={() => setAppearanceTab('molecule')} onKeyDown={event => { if (['ArrowRight', 'ArrowLeft', 'End'].includes(event.key)) { event.preventDefault(); setAppearanceTab('orbital'); document.getElementById('orbital-tab')?.focus(); } }}><Atom size={14} />Molecule</button>
-            <button id="orbital-tab" role="tab" aria-selected={appearanceTab === 'orbital'} aria-controls="orbital-appearance" tabIndex={appearanceTab === 'orbital' ? 0 : -1} onClick={() => setAppearanceTab('orbital')} onKeyDown={event => { if (['ArrowRight', 'ArrowLeft', 'Home'].includes(event.key)) { event.preventDefault(); setAppearanceTab('molecule'); document.getElementById('molecule-tab')?.focus(); } }}><Layers3 size={14} />Orbital</button>
+          <button className="button secondary molecule-reset" disabled={!ready || saving} onClick={() => void resetCurrentMolecule()}
+            title="恢复当前分子的默认外观、等值面、轨道选择和视角；其他分子的设置保持不变。"><RotateCcw size={13} />Reset structure settings</button>
+          </details>
+          {workspace.hiddenAtoms.length > 0 && <button className="tool-button" onClick={() => changeWorkspace({ hiddenAtoms: [] })}>Show all {workspace.hiddenAtoms.length} hidden atoms</button>}
+          {scene?.crystal && (appearanceTab === 'cell' || appearanceTab === 'molecule' && !selectedAtoms.length) && <CrystalTools scene={scene} workspace={workspace} onWorkspace={changeWorkspace} onRepeats={changeRepeats} />}
+          {appearanceTab === 'polyhedra' && <PolyhedraTools workspace={workspace} onWorkspace={changeWorkspace} />}
+          <div className="appearance-content" id="molecule-appearance" role="region" aria-label="Structure appearance" hidden={appearanceTab !== 'molecule'}>
+            {selectedAtoms.length ? <LocalAppearance atoms={renderedScene?.structure.atoms ?? []} settings={viewerSettings} selected={selectedAtoms} workspace={workspace} onWorkspace={changeWorkspace} onClear={() => selectAtoms([])} /> : <MolecularAppearanceControl value={settings} elements={[...new Set(scene?.structure.atoms.map(atom => atom.element) ?? [])]} onChange={value => setSettings(previous => ({ ...previous, ...normalizeMoleculeAppearance(value) }))} />}
+
           </div>
-          <div className="appearance-content" id="molecule-appearance" role="tabpanel" aria-labelledby="molecule-tab" hidden={appearanceTab !== 'molecule'}>
-            <section className="atom-selection-panel" aria-label="Atom selection">
-              <details><summary>Find &amp; select atoms</summary>
-                <input aria-label="Find atoms" placeholder="Element or label, e.g. Fe or C12" value={atomFilter} onChange={event => setAtomFilter(event.target.value)} />
-                <div className="atom-selection-elements">{[...new Set(renderedScene?.structure.atoms.map(atom => atom.element) ?? [])].map(element => <button key={element} aria-label={`Select all ${element} atoms`} onClick={() => selectAtoms(renderedScene!.structure.atoms.flatMap((atom, index) => atom.element === element ? [index] : []))}>{element}</button>)}</div>
-                <div className="atom-selection-list">{(renderedScene?.structure.atoms ?? []).flatMap((atom, index) => `${atom.element}${index + 1}`.toLowerCase().includes(atomFilter.toLowerCase()) ? [{ atom, index }] : []).slice(0, 150).map(({ atom, index }) => <button key={index} aria-pressed={selectedAtoms.includes(index)} onClick={() => selectAtoms(selectedAtoms.includes(index) ? selectedAtoms.filter(i => i !== index) : [...selectedAtoms, index])}>{atom.element}{index + 1}</button>)}</div>
-                <p>Up to 150 matching atoms are shown. Choose an element to select all of its atoms.</p>
-              </details>
-              <div className="atom-selection-history"><button aria-label="Undo appearance edit" disabled={!atomEdits.past.length || busy || saving} onClick={() => restoreAtomEdit('undo')}>Undo atom edit</button><button aria-label="Redo appearance edit" disabled={!atomEdits.future.length || busy || saving} onClick={() => restoreAtomEdit('redo')}>Redo atom edit</button>{selectedAtoms.length > 0 && <button onClick={() => selectAtoms([])}>Clear selection</button>}</div>
-            </section>
-            <div id="object-inspector">{selectedAtoms.length ? <LocalAppearance atoms={renderedScene?.structure.atoms ?? []} settings={settings} selected={selectedAtoms} workspace={workspace} onWorkspace={changeAtomAppearance} onClear={() => selectAtoms([])} /> : <MolecularAppearanceControl value={settings} elements={[...new Set(scene?.structure.atoms.map(atom => atom.element) ?? [])]} onChange={value => setSettings(previous => ({ ...previous, ...normalizeMoleculeAppearance(value) }))} />}</div>
-          </div>
-          <div className="appearance-content" id="orbital-appearance" role="tabpanel" aria-labelledby="orbital-tab" hidden={appearanceTab !== 'orbital'}>
+          <div className="appearance-content" id="orbital-appearance" role="region" aria-label="Orbital appearance" hidden={appearanceTab !== 'orbital'}>
           <div className="material-control"><label htmlFor="material">Orbital lighting & material</label><select id="material" value={settings.material} onChange={event => update('material', event.target.value as DisplaySettings['material'])}><option value="shiny">Shiny chic</option><option value="extra">Extra shiny</option><option value="soft">Soft studio</option></select></div>
           <div className="settings-section">
             <Toggle label="Orbital surface" checked={settings.surface && hasVolume} disabled={!hasVolume} onChange={() => update('surface', !settings.surface)} />
@@ -962,19 +1032,39 @@ Cl .5 .5 .5
             </div>
           </div>
           </div>
-          <div className="data-details"><div className="panel-label"><FileText size={14} /><span>DATA DETAILS</span></div>
+          </div>
+          <details className="data-details"><summary>Source details</summary><div><div className="panel-label"><FileText size={14} /><span>DATA DETAILS</span></div>
             <dl><div><dt>Method</dt><dd>{isDemo ? manifest?.method.replace(/ · IBO$/, '') : 'Imported'}</dd></div><div><dt>Orbital type</dt><dd>{isDemo ? 'Localized IBO' : hasVolume ? 'Unspecified field' : 'Geometry only'}</dd></div>
               {isDemo && <div><dt>Occupation</dt><dd>{scene.orbital?.occupation.toFixed(1)} e⁻</dd></div>}
               {hasVolume && <div><dt>Volume grid</dt><dd>{scene.volume!.dimensions.join(' × ')}</dd></div>}
               <div><dt>Coordinates</dt><dd>Å</dd></div></dl>
             <button className="text-link" onClick={() => about.current?.showModal()}>About the data<ArrowUpRight size={13} /></button>
-          </div>
+          </div></details>
         </aside>
       </div>
 
       <footer className="page-footer"><span><ShieldCheck size={14} />{mcp?.status === 'connected' ? 'MCP clients can read and edit this tab.' : 'Your files stay in this browser.'}</span><span>IboView Web <span className="footer-dot">·</span> v0.1<span className="footer-dot">·</span> Structure & orbital viewer</span></footer>
     </main>
     {toast && <div className="toast" role="status"><Check size={16} />{toast}</div>}
+    <dialog ref={exportDialog} className="about-dialog export-dialog" aria-labelledby="export-title"><div className="dialog-heading"><h2 id="export-title">Export view</h2><button className="icon-button" aria-label="Close export" onClick={() => exportDialog.current?.close()}><X size={18} /></button></div><p>Save the current structure, colors and camera.</p>
+          <div className="png-export-control" role="group" aria-label="PNG export">
+            <button className="button secondary" disabled={!ready} onClick={exportPNG}><Download size={16} />Export PNG</button>
+            <label className="png-export-resolution">Resolution
+              <select aria-label="PNG resolution" value={pngScale} onChange={event => setPngScale(pngScaleValue(event.target.value))}
+                title="Multiply the current view's pixel width and height">
+                <option value="1">1×</option><option value="2">2×</option><option value="4">4×</option>
+              </select>
+            </label>
+            <label className="png-export-option"><input type="checkbox" checked={transparentBackground}
+              onChange={event => setTransparentBackground(event.target.checked)} />Transparent background</label>
+            <label className="png-export-option" title="Requires Transparent background; removes only fully transparent margins">
+              <input type="checkbox" checked={cropTransparent} disabled={!transparentBackground}
+                onChange={event => setCropTransparent(event.target.checked)} />Crop transparent margins</label>
+          </div>
+
+      <p className="export-size">{exportDimensions[0] * pngScale} × {exportDimensions[1] * pngScale} pixels{cropTransparent ? ' before cropping' : ''}</p>
+      <div className="export-divider" /><InteractiveExportControl disabled={!ready} getView={() => viewer.current?.getInteractiveView()} />
+    </dialog>
     <dialog ref={configDialog} className="about-dialog save-dialog" aria-labelledby="save-config-title">
       <form onSubmit={event => { event.preventDefault(); saveConfig(); }}>
         <h2 id="save-config-title">Save appearance config</h2>

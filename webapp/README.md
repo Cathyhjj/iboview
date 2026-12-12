@@ -119,7 +119,7 @@ under `/tmp`. Both processes must run as the same user on the same machine.
   appearance. Reset molecular appearance with the Molecule panel's reset button.
   Sizes change display geometry, not coordinates or distance-inferred connectivity.
 - Choose **Select** above the view and click an atom to edit its color and relative
-  size in the **Molecule** appearance tab. Shift-click adds atoms; the atom selector
+  size in **Properties → Object**. Shift-click adds atoms; **Find & select atoms**
   also selects individual labels or every atom of an element. Only selected atoms
   change. The panel shows inherited colors, flags mixed selections, and offers a
   size slider or numeric multiplier (0.4–2×). **Use structure color** and **Reset
@@ -270,20 +270,67 @@ decompression is required. Only four recently viewed grids are retained in the
 demo cache; color choices persist across examples and the camera refits when
 switching molecules.
 
+## Structure studio
+
+The Scene inspector includes **Depth opacity**: enable it and drag the line or
+the near/middle/far handles to fade geometry with viewing depth. Numeric fields
+and arrow keys provide precise control; a drag is one undo step. The curve follows
+camera rotation in both projections and multiplies existing object opacity while
+preserving element colors and gradients. Projects and interactive HTML retain the
+profile; transparent PNGs retain its alpha. Enabled profiles use up to 32 nearest
+transparent surface layers per pixel, so exceptionally dense overlaps are approximate.
+Disabling the effect retains the curve and restores the original rendering path.
+
+The scene tree controls structure, orbital, unit-cell and coordination-surface
+visibility. Select atoms in the canvas or searchable atom list; Shift-click adds
+to a selection. Save named selection groups, hide atoms, apply local colors and
+relative sizes, or export the selected atoms as XYZ. Measure mode displays the
+distance between two atoms or the angle at the middle of three selected atoms.
+The Object inspector shows the editing scope; Scene controls background and
+lighting. Both side panels can collapse to give the canvas more space.
+
+The canvas header and Scene camera controls switch between **Orthographic**
+(parallel, without perspective) and **Perspective** projections. Switching keeps
+the rotation, pan and focal-plane scale. Projects and per-geometry camera memory
+retain the choice; PNG and interactive HTML exports use the same projection.
+Legacy projects open with their original orthographic camera. Perspective uses
+a 35° vertical field of view at the fitted scale, with lens zoom for closer views.
+
+Structure color modes include element colors, a uniform color, a gradient on
+each atom and a continuous gradient across the whole structure. Two- or
+three-color ramps support model-coordinate axes, reversal, strength and extent.
+These decorative gradients do not encode chemical properties. Material finish
+remains an independent setting. Local colors override the global color mode.
+
+CIF and POSCAR imports support explicit symmetry expansion, triclinic cells and
+supercells of up to 1999 atoms. CIF support is limited to ordered CIF1 structures
+with fractional coordinates and explicit symmetry operations, except declared
+P1. Partial occupancy/disorder, CIF2 and VASP4 without element labels are rejected
+with an explanation. No space-group database is used to invent missing symmetry.
+The NaCl example provides a starting point for exploring these controls.
+
+Crystal controls expose repeats, cell appearance and an optional upper distance
+limit for inferred bonds. Coordination faces are convex hulls of visible neighbors
+within the chosen cutoff (maximum 32 neighbors per center). Only the displayed
+finite supercell participates: increase repeats and select an interior center
+for complete coordination. These displays are not bond-order calculations.
+
+Saved projects include the original crystal source, supercell, groups, local
+styles, hidden atoms and scene settings. Undo/redo covers appearance and workspace
+edits. The Export dialog groups PNG and interactive HTML output; both include
+cell lines and coordination surfaces, with measurements when Measure mode is
+active. PNG resolution and transparency preferences remain available.
+
 ## Research workflows
 
-The Explorer's **Research tools** section opens the following workspaces.
-Open CIF or VASP 5 POSCAR/CONTCAR files for periodic coordination analysis,
-or use **NaCl crystal**. Crystal imports retain the lattice and source in project
-saves and display the unit cell. Disordered or partially occupied sites are
-rejected; CIF symmetry operations must be supplied for non-P1 structures.
+The Scene explorer's **Research tools** section opens the following workspaces.
 
 - **Pin current** captures a structure, orbital or trajectory frame with its current
   appearance. **Compare & batch export** displays up to four pins. Add another
   listed orbital directly, or close the dialog, import/switch a structure and pin
   it. Pins and their adjusted cameras survive closing the dialog within this page
   session; they are not stored in projects. Linked cameras share rotation, pan,
-  and physical scale while retaining independent structure centers.
+  projection and physical scale while retaining independent structure centers.
   Structures are not automatically aligned by atom correspondence. Optional shared
   appearance/isovalue uses the first pin's settings; only compare isovalues for
   fields with compatible physical units.
@@ -300,10 +347,10 @@ rejected; CIF symmetry operations must be supplied for non-P1 structures.
   images and 200 MB may be exported per batch. A rendered panel preview appears
   after export. Independent offscreen rendering leaves the main camera unchanged.
 - **Local coordination / XAS** takes a snapshot of the current structure and
-  absorber (initially the first atom). Choose a radius up to 12 Å, an optional
+  selected absorber (or the first atom). Choose a radius up to 12 Å, an optional
   neighbor element and a shell tolerance. Crystal neighbors are enumerated from
   the full periodic lattice, including triclinic cells and images outside the
-  displayed unit cell. Finite molecules use their supplied atoms. Shells are
+  displayed supercell. Finite molecules use their supplied atoms. Shells are
   grouped by element and a bounded distance spread, not by inferred chemical
   bonds. These are structural neighbor counts, not EXAFS fitting results. The
   table, distance distribution and cluster preview share shell colors; selecting
@@ -317,8 +364,9 @@ rejected; CIF symmetry operations must be supplied for non-P1 structures.
 must retain atom count and element order. Limits are 35 MB, 1000 frames and
 200,000 total atom records. A timeline supports stepping, scrubbing, 1–10 fps
 playback and looping; rendering readiness controls the actual playback rate.
-Appearance and camera stay stable between frames. Project
-saves embed the full source and current frame, and reopen paused. Pin any paused frame for comparisons.
+Selection indices, appearance and camera stay stable between frames. Project
+saves embed the full source and current frame, and reopen paused. Reset structure
+settings returns to the first frame. Pin any paused frame for comparisons.
 
 An optional energy curve reads explicit comment metadata such as
 `energy=-152.34 Hartree`, `E=-123.4 eV` or `energy_eV=-123.4`. Recognized units are

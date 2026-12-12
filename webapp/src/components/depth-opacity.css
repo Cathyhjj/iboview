@@ -1,0 +1,17 @@
+.depth-opacity-heading { font-weight: 600; }
+.depth-opacity-graph { display: block; width: 100%; max-width: 320px; overflow: visible; touch-action: none; user-select: none; margin: 12px auto 4px; }
+.depth-opacity-graph text { font-size: 10px; fill: var(--text-muted, #888); }
+.depth-grid { stroke: var(--border, #dddddf); stroke-width: 1; }
+.depth-fill { fill: #a38ab7; opacity: .13; pointer-events: none; }
+.depth-line { fill: none; stroke: #a38ab7; stroke-width: 2.5; pointer-events: none; }
+.depth-line-hit { fill: none; stroke: transparent; stroke-width: 18; cursor: grab; }
+.depth-handle-hit { fill: transparent; cursor: grab; }
+.depth-handle { fill: var(--panel, #fff); stroke: #9d7cb8; stroke-width: 2.5; cursor: grab; }
+.depth-handle:focus { outline: none; stroke: #5798c0; stroke-width: 4; }
+.depth-opacity-graph[data-enabled="false"] { opacity: .45; }
+.depth-opacity-graph[data-enabled="false"] .depth-line-hit, .depth-opacity-graph[data-enabled="false"] circle { cursor: default; }
+.depth-values { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+.depth-values label { display: grid; gap: 5px; font-size: 11px; text-transform: capitalize; color: var(--text-muted, #888); }
+.depth-values input, .depth-number { min-width: 0; width: 100%; padding: 5px 8px; border: 1px solid var(--border, #dddddf); border-radius: 6px; background: transparent; color: inherit; }
+.depth-number { width: 64px; }
+.depth-reset { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; font-size: 10px; color: var(--text-muted, #888); }

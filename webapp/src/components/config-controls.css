@@ -6,6 +6,7 @@
 .config-controls{display:flex;gap:7px;flex-shrink:0;margin-top:8px}
 .config-controls .button{flex:1;min-width:0;min-height:32px;padding:0 8px;gap:6px;font-size:10px}
 .appearance-panel .config-caption{margin-top:8px;font-size:10px;line-height:1.5;color:var(--muted);flex-shrink:0}
+.appearance-panel .molecule-reset{width:100%;min-height:32px;margin-top:10px;padding:0 8px;font-size:11px;gap:6px;flex-shrink:0}
 .config-dialog-actions{flex-wrap:wrap}
 .config-dialog-actions .button{padding:0 10px;font-size:11px}
 .about-dialog .config-error{color:#b63745;overflow-wrap:anywhere}
