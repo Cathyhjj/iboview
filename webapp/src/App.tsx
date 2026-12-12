@@ -7,6 +7,8 @@ import {
   Check, MousePointer2, LoaderCircle, ShieldCheck, Moon, Sun, Save, Copy, Trash2, FolderOpen,
 } from 'lucide-react';
 import { InteractiveExportControl } from './components/InteractiveExportControl';
+import { McpControl } from './components/McpControl';
+import { useMcp } from './mcp/useMcp';
 import { MoleculeViewer, type ViewerHandle } from './components/NativeMoleculeViewer';
 import { OrbitalColorControl } from './components/OrbitalColorControl';
 import { MolecularAppearanceControl } from './components/MolecularAppearanceControl';
@@ -98,6 +100,7 @@ export default function App() {
   const workspace = atomEdits.present;
   const [selectedAtoms, setSelectedAtoms] = useState<number[]>([]);
   const [interactionMode, setInteractionMode] = useState<'rotate' | 'select'>('rotate');
+  const [pauseRequest, setPauseRequest] = useState(0);
   const [atomFilter, setAtomFilter] = useState('');
   function selectAtoms(indices: number[]) {
     setSelectedAtoms(indices);
@@ -341,18 +344,19 @@ export default function App() {
     if (surfaceKey) saveMoleculeViewPreferences(surfaceKey, JSON.parse(savedViewAppearance));
   }, [surfaceKey, scene?.key, savedViewAppearance]);
 
-  const update = <K extends keyof DisplaySettings,>(key: K, value: DisplaySettings[K]) => {
-    if ((key === 'isovalue' || key === 'surface') && hasVolume && surfaceKey) {
-      saveOrbitalSurfacePreferences(surfaceKey, { ...settings, [key]: value });
+  function changeSettings(patch: Partial<DisplaySettings>) {
+    if (('isovalue' in patch || 'surface' in patch) && hasVolume && surfaceKey) {
+      saveOrbitalSurfacePreferences(surfaceKey, { ...settings, ...patch });
     }
-    setSettings(previous => ({ ...previous, [key]: value }));
-  };
+    setSettings(previous => ({ ...previous, ...patch }));
+  }
+  const update = <K extends keyof DisplaySettings,>(key: K, value: DisplaySettings[K]) => changeSettings({ [key]: value });
   const onRenderStatus = useCallback((status: 'loading' | 'ready' | 'error', message?: string) => {
     setRenderStatus(status);
     setRenderError(message ?? '');
   }, []);
 
-  async function showDemo(id = 'benzene', orbitalId?: string) {
+  async function showDemo(id = 'benzene', orbitalId?: string, canApply?: () => boolean, bundled = false) {
     if (fileOperation.current) return;
     const ticket = ++request.current;
     const rememberedOrbital = orbitalId ?? loadDemoOrbital(id);
@@ -362,7 +366,7 @@ export default function App() {
     setPendingDemo(id);
     try {
       const embedded = embeddedDemo.current;
-      if (embedded?.manifest.id === id && scene) {
+      if (!bundled && embedded?.manifest.id === id && scene) {
         const chosen = embedded.manifest.orbitals.find(item => item.id === (orbitalId ?? scene.orbital?.id ?? embedded.manifest.defaultOrbitalId));
         if (!chosen || !embedded.volumes[chosen.id]) throw new Error('The project does not contain this orbital.');
         setScene({ ...scene, key: embedded.key, volume: embedded.volumes[chosen.id], orbital: chosen });
@@ -372,8 +376,8 @@ export default function App() {
       const { manifest: data, orbital: chosen, structure, volume } = orbitalId === undefined
         ? await loadRememberedDemo(loadDemo.current, { demoId: id, orbitalId: rememberedOrbital })
         : await loadDemo.current(id, orbitalId);
-      if (ticket !== request.current) return;
-      if (scene?.kind !== 'demo' || manifest?.id !== id) {
+      if (ticket !== request.current || (canApply && !canApply())) return;
+      if (scene?.kind !== 'demo' || manifest?.id !== id || (bundled && embedded)) {
         resetAtomEdits();
         projectHandle.current = undefined;
         embeddedDemo.current = undefined;
@@ -413,7 +417,7 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  async function loadCrystalExample() {
+  async function loadCrystalExample(canApply?: () => boolean) {
     const cif = `data_NaCl
 _cell_length_a 5.6402
 _cell_length_b 5.6402
@@ -436,10 +440,10 @@ Cl 0 .5 0
 Cl 0 0 .5
 Cl .5 .5 .5
 `;
-    await importFile(new File([cif], 'NaCl.cif', { type: 'text/plain' }));
+    await importFile(new File([cif], 'NaCl.cif', { type: 'text/plain' }), undefined, false, canApply);
   }
 
-  async function importFile(file?: File, handle?: ProjectFileHandle, fromPicker = false) {
+  async function importFile(file?: File, handle?: ProjectFileHandle, fromPicker = false, canApply?: () => boolean) {
     if (!file || (fileOperation.current && !fromPicker)) return;
     fileOperation.current = true;
     const ticket = ++request.current;
@@ -479,12 +483,13 @@ Cl .5 .5 .5
       const isCrystal = ['cif', 'vasp', 'poscar'].includes(extension ?? '') || /^(POSCAR|CONTCAR)$/i.test(file.name);
       if (!isCrystal && !['cube', 'cub', 'xyz'].includes(extension ?? '')) throw new Error('Choose an IboView project, Cube, XYZ, CIF or POSCAR file.');
       const text = await file.text();
+      if (canApply && !canApply()) return;
       const crystal = isCrystal ? parseCrystal(text, extension === 'cif' ? 'cif' : 'poscar') : undefined;
       const volume = !isCrystal && extension !== 'xyz' ? parseCube(text) : undefined;
       const frames = extension === 'xyz' ? parseXYZTrajectory(text) : undefined;
       const trajectory = frames && frames.frames.length > 1 ? frames : undefined;
       const structure = crystal ? { atoms: crystal.atoms, xyz: `${crystal.atoms.length}\nCrystal unit cell; angstroms\n${crystal.atoms.map(a => `${a.element} ${a.x} ${a.y} ${a.z}`).join('\n')}\n` } : volume ?? frames?.frames[0] ?? parseXYZ(text);
-      if (ticket !== request.current) return;
+      if (ticket !== request.current || (canApply && !canApply())) return;
       projectHandle.current = undefined;
       embeddedDemo.current = undefined;
       setBrowserProjectId(undefined);
@@ -756,6 +761,22 @@ Cl .5 .5 .5
   const selectedDemo = pendingDemo || (isDemo ? manifest?.id : '') || '';
   const demoDetail = DEMOS.find(demo => demo.id === selectedDemo)?.detail;
 
+  const mcp = useMcp({
+    scene: renderedScene, manifest, viewer, settings: viewerSettings, workspace, colors, theme, renderQuality,
+    interactionMode, selectedAtoms, isoMin, isoMax, renderStatus, renderError, error,
+    sceneRequest: request.current,
+    get busy() { return busy || saving || configBusy || projectLibraryBusy || fileOperation.current; },
+    changeSettings, changeWorkspace: changeAtomAppearance, setColors, setTheme, selectAtoms, setInteractionMode,
+    setFrame: index => { setPauseRequest(n => n + 1); changeFrame(index); },
+    setOrbital: showDemo,
+    loadStructure: (file, canApply) => importFile(file, undefined, false, canApply),
+    loadExample: (id, canApply) => {
+      if (id === 'nacl') return loadCrystalExample(canApply);
+      if (id === 'water-bending') return importFile(new File([TRAJECTORY_EXAMPLE], 'water-bending.xyz'), undefined, false, canApply);
+      return showDemo(id, undefined, canApply, true);
+    },
+  });
+
   function captureResearchView():ResearchView|undefined {
     const camera=viewer.current?.getCameraState();
     if(!renderedScene||!camera||!ready)return;
@@ -777,6 +798,7 @@ Cl .5 .5 .5
       </a>
       <div className="header-center"><span>Workspace</span><ChevronRight size={13} /><strong>Molecular orbitals</strong></div>
       <div className="header-actions">
+        {mcp && <McpControl {...mcp} />}
         <button className="theme-toggle" aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to night mode'}
           onClick={() => setTheme(previous => previous === 'dark' ? 'light' : 'dark')}>
           {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}<span>{theme === 'dark' ? 'Light mode' : 'Night mode'}</span>
@@ -886,7 +908,7 @@ Cl .5 .5 .5
             <div className="view-controls"><button aria-label={settings.spinning ? 'Pause rotation' : 'Rotate molecule'} aria-pressed={settings.spinning} disabled={!ready} className={settings.spinning ? 'active' : ''} onClick={() => update('spinning', !settings.spinning)}>{settings.spinning ? <Pause size={14} /> : <Play size={14} />}<span>{settings.spinning ? 'Pause' : 'Rotate'}</span></button>
               <span className="control-divider" /><button disabled={!ready} onClick={() => { update('spinning', false); viewer.current?.orient('top'); }}>Top</button><button disabled={!ready} onClick={() => { update('spinning', false); viewer.current?.orient('side'); }}>Side</button><button disabled={!ready} onClick={() => { update('spinning', false); viewer.current?.orient('default'); }}>3D</button></div>
           </div>
-          {scene?.trajectory&&<TrajectoryControls key={scene.key} trajectory={scene.trajectory} index={scene.trajectoryFrame??0} onFrame={changeFrame} ready={ready}/>}
+          {scene?.trajectory&&<TrajectoryControls key={scene.key} trajectory={scene.trajectory} index={scene.trajectoryFrame??0} onFrame={changeFrame} ready={ready} pauseRequest={pauseRequest}/>}
           <div className="viewport-footer"><span><MousePointer2 size={13} />Drag to rotate<span className="footer-dot">·</span>Scroll to zoom<span className="footer-dot">·</span>Right-drag to pan</span><span className={`render-indicator ${renderStatus === 'error' ? 'failed' : ''}`}><i />{renderStatus === 'error' ? 'WebGL unavailable' : ready ? 'Rendered locally' : 'Loading'}</span></div>
         </section>
 
@@ -950,7 +972,7 @@ Cl .5 .5 .5
         </aside>
       </div>
 
-      <footer className="page-footer"><span><ShieldCheck size={14} />Your files stay in this browser.</span><span>IboView Web <span className="footer-dot">·</span> v0.1<span className="footer-dot">·</span> Structure & orbital viewer</span></footer>
+      <footer className="page-footer"><span><ShieldCheck size={14} />{mcp?.status === 'connected' ? 'MCP clients can read and edit this tab.' : 'Your files stay in this browser.'}</span><span>IboView Web <span className="footer-dot">·</span> v0.1<span className="footer-dot">·</span> Structure & orbital viewer</span></footer>
     </main>
     {toast && <div className="toast" role="status"><Check size={16} />{toast}</div>}
     <dialog ref={configDialog} className="about-dialog save-dialog" aria-labelledby="save-config-title">

@@ -21,6 +21,64 @@ directory can be served by an ordinary static web server, including under a
 subdirectory. No API server, external fonts, CDN scripts or Python runtime is
 needed by the browser.
 
+## Local MCP for Codex and other clients
+
+On macOS or Linux, an MCP client can inspect and edit a **connected browser
+tab**. Start IboView with `npm run dev`, `npm run preview` after a build, or
+the macOS launcher. Restart older running servers after installing this version.
+The normal viewer still works on static hosts. MCP needs the local Vite server.
+
+1. Run `npm ci` once in `webapp/` after updating dependencies. From that directory,
+   register the stdio server in Codex with the following command.
+
+   ```sh
+   codex mcp add iboview -- "$(command -v node)" "$PWD/mcp/server.mjs"
+   codex mcp get iboview
+   ```
+
+   For another stdio client, use the absolute path to Node as its command and
+   the absolute path to `webapp/mcp/server.mjs` as its argument. The client
+   starts the process on demand. If the viewer uses another port, append
+   `--port 5174` (or the actual port) after the script path.
+2. Open [IboView](http://127.0.0.1:5173/) in a top-level tab, save your work,
+   then choose **MCP → Connect this tab**. Each tab gets a separate session ID,
+   visible under **MCP on**. Disconnect there or reload to end access.
+3. In a client session with the new tools available, try “List IboView sessions.
+   In the benzene tab, measure the C1–H2 distance, show the top view with atom
+   labels and return a PNG.” If several tabs match, identify the one you want
+   by its session ID.
+
+Only connect trusted, non-sensitive structures. While connected, local programs
+running as your user can request the scene name, atom coordinates, measurements
+and rendered images, including from structures you open later in that tab. An
+MCP client may forward results to its model provider. Disconnect before opening
+private files. The adapter offers no file browsing, arbitrary paths, project
+library access, disk writes or script execution. Display preferences persist
+as they do for manual edits. Replacing a scene can discard unsaved changes.
+
+| Tool (prefix each with `iboview_`) | Use |
+| --- | --- |
+| `sessions`, `get_state` | List connected tabs, then read the chosen tab’s current revision, scene, camera, field limits and orbital IDs. |
+| `list_atoms`, `measure` | Read Cartesian coordinates in Å, up to 100 rows per page, or measure a distance or an angle at the middle atom. IDs start at 1, including hidden atoms. |
+| `coordination` | Count neighbors and shells within a radius up to 12 Å. Crystals use periodic images. Results include all counts and the nearest 100 shells. |
+| `select_atoms`, `style_atoms` | Select or annotate a measurement, or set individual colors, scales and visibility. |
+| `set_view`, `set_appearance` | Adjust orientation, zoom, projection, rotation, representation, background and orbital appearance. |
+| `set_orbital`, `set_frame` | Switch to a listed orbital or pause at a one-based trajectory frame. |
+| `load_example`, `load_structure` | Replace the scene with a bundled example or inline XYZ, CIF, POSCAR or Cube text up to 131072 characters. Use Open file for larger structures. |
+| `preview` | Return a 1× PNG through MCP with optional transparency and the current measurement labels. |
+
+Every tool except `iboview_sessions` requires an explicit `sessionId`. For
+edits, pass the latest `revision` as `expectedRevision`. Check the selected
+tab’s `capabilities` before requesting `projection`, `hidden`, `background`,
+`structureVisible`, `cellVisible` or `measureMode` (the on-screen measurement
+overlay). Unsupported options reject the entire edit. Numerical distance and
+angle measurements work independently of the overlay. Read state again
+after a conflict or timeout. Commands run one at a time per tab. Close open
+dialogs and wait for the renderer before editing. If no sessions appear,
+check the port and reconnect the tab. The browser uses a same-origin loopback
+WebSocket. The stdio adapter reaches Vite through a private per-user Unix socket
+under `/tmp`. Both processes must run as the same user on the same machine.
+
 ## Included
 
 - Benzene from `example-data/benzene.xml`: three occupied π IBOs and two σ IBOs.

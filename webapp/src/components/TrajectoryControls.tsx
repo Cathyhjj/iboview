@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { trajectoryEnergy, type Trajectory } from '../lib/trajectory';
 
-export function TrajectoryControls({ trajectory, index, onFrame, ready }: {
-  trajectory: Trajectory; index: number; onFrame: (index: number) => void; ready: boolean;
+export function TrajectoryControls({ trajectory, index, onFrame, ready, pauseRequest }: {
+  trajectory: Trajectory; index: number; onFrame: (index: number) => void; ready: boolean; pauseRequest?: number;
 }) {
   const [playing,setPlaying]=useState(false), [fps,setFps]=useState(5), [loop,setLoop]=useState(true);
-  useEffect(() => { setPlaying(false); },[trajectory]);
+  useEffect(() => { setPlaying(false); },[trajectory, pauseRequest]);
   useEffect(() => {
     if (!playing || !ready) return;
     const timer=window.setTimeout(() => {
