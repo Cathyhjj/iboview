@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { parseCrystal, type Vec3 } from '../src/lib/crystal';
+import { cellEdgeSegments, expandCrystal, parseCrystal, type Vec3 } from '../src/lib/crystal';
+import { parseXYZ } from '../src/lib/importers';
 
 const baseCif = [
   'data_test',
@@ -51,6 +52,7 @@ describe('CIF import', () => {
     const crystal = parseCrystal(source.replace(/\n/g, '\r\n'), 'cif');
     expect(crystal.name).toBe('A # crystal\nwith two lines');
     expect(crystal.atoms[0].z).toBeCloseTo(6);
+    expect(parseXYZ(expandCrystal(crystal, [1, 1, 1]).xyz).atoms).toEqual(crystal.atoms);
   });
 
   it('preserves an oblique triclinic lattice instead of treating it as an orthogonal box', () => {
@@ -99,6 +101,9 @@ describe('CIF import', () => {
     expect(crystal.atoms[0].x).toBeCloseTo(-.00002, 10);
     expect(crystal.atoms[0].y).toBeCloseTo(4 * Math.sin(Math.PI / 3) * .66667, 10);
     expect(parseCrystal(crystal.source, crystal.format)).toEqual(crystal);
+    const supercell = expandCrystal(crystal, [2, 2, 2]);
+    expect(supercell.atoms).toHaveLength(8);
+    expect(parseXYZ(supercell.xyz).atoms).toEqual(supercell.atoms);
   });
 
   it('derives special-position rounding from exponent and uncertainty notation', () => {
@@ -249,5 +254,46 @@ describe('POSCAR import', () => {
     ['bad flags', poscar.replace('Direct', 'Selective dynamics\nDirect'), /incomplete/],
   ])('rejects %s', (_label, source, message) => {
     expect(() => parseCrystal(source, 'poscar')).toThrow(message);
+  });
+});
+
+describe('supercells and cell edges', () => {
+  it('replicates along the actual skew lattice vectors without modifying the original cell', () => {
+    const crystal = parseCrystal(poscar, 'poscar');
+    const before = JSON.stringify(crystal);
+    const result = expandCrystal(crystal, [2, 2, 1]);
+    expect(result.atoms).toHaveLength(8);
+    expect(result.atoms[2]).toEqual({ element: 'C', x: 4, y: 9, z: 6 });
+    expect(result.atoms[6]).toEqual({ element: 'C', x: 8, y: 9, z: 6 });
+    expect(parseXYZ(result.xyz).atoms).toEqual(result.atoms);
+    expect(JSON.stringify(crystal)).toBe(before);
+  });
+
+  it('produces twelve exterior edges with all eight skewed supercell corners', () => {
+    const crystal = parseCrystal(poscar, 'poscar');
+    const segments = cellEdgeSegments(crystal, [2, 3, 1]);
+    expect(segments).toHaveLength(12);
+    const corners = new Set(segments.flat().map((p) => p.join(',')));
+    expect(corners.size).toBe(8);
+    expect(corners.has('14,18,8')).toBe(true);
+    expect(corners.has('0,0,0')).toBe(true);
+    expect(new Set(segments.map((edge) => edge.map((p) => p.join(',')).sort().join(';'))).size).toBe(12);
+  });
+
+  it.each<Vec3>([[0, 1, 1], [1.5, 1, 1], [-1, 1, 1], [NaN, 1, 1], [Infinity, 1, 1]])('rejects invalid repeats %s %s %s', (a, b, c) => {
+    const crystal = parseCrystal(poscar, 'poscar');
+    expect(() => expandCrystal(crystal, [a, b, c])).toThrow(/positive integers/);
+    expect(() => cellEdgeSegments(crystal, [a, b, c])).toThrow(/positive integers/);
+  });
+
+  it('checks atom count before allocating an oversized supercell', () => {
+    const crystal = parseCrystal(poscar, 'poscar');
+    expect(() => expandCrystal(crystal, [10, 10, 10])).toThrow(/1999/);
+  });
+
+  it('rejects extents outside the renderer coordinate range', () => {
+    const crystal = parseCrystal(baseCif.replace('_cell_length_a 4.0(2)', '_cell_length_a 9000'), 'cif');
+    expect(() => cellEdgeSegments(crystal, [2, 1, 1])).toThrow(/10,000/);
+    expect(() => expandCrystal(crystal, [3, 1, 1])).toThrow(/10,000/);
   });
 });

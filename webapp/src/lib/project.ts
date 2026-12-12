@@ -4,7 +4,7 @@ import { parseCube, parseXYZ, type ParsedCube, type ParsedStructure } from './im
 import { normalizeMoleculeAppearance } from './molecule-appearance';
 import { loadOrbitalColors } from './orbital-color-storage';
 import type { OrbitalColors } from './orbital-colors';
-import { parseCrystal } from './crystal';
+import { parseCrystal, expandCrystal } from './crystal';
 import { normalizeWorkspace, type WorkspaceState } from './workspace-state';
 import { parseXYZTrajectory } from './trajectory';
 import { normalizeNamedViews, type NamedView } from './research-views';
@@ -167,6 +167,8 @@ function readDocument(value: unknown): ProjectSnapshot {
     const other = structure.atoms[index];
     return atom.element !== other.element || Math.hypot(atom.x-other.x, atom.y-other.y, atom.z-other.z) > 1e-5;
   }))) throw new Error('Project crystal and stored structure do not match.');
+  const workspace = normalizeWorkspace(document.workspace);
+  const atomCount = crystal ? expandCrystal(crystal, workspace.repeats).atoms.length : structure.atoms.length;
   const volumes: Record<string, ParsedCube> = Object.create(null);
   for (const [id, cube] of Object.entries(object(document.volumes, 'embedded volumes'))) {
     identifier(id, 'volume ID');
@@ -205,7 +207,7 @@ function readDocument(value: unknown): ProjectSnapshot {
     },
     ...(manifest ? { manifest, volumes } : {}), settings: displaySettings(document.settings),
     colors: loadOrbitalColors({ getItem: () => JSON.stringify(colors) }), camera, theme: document.theme,
-    ...(document.workspace === undefined ? {} : { workspace: normalizeWorkspace(document.workspace, structure.atoms.length) }),
+    ...(document.workspace === undefined ? {} : { workspace: normalizeWorkspace(workspace, atomCount) }),
     ...(document.namedViews === undefined ? {} : { namedViews: normalizeNamedViews(document.namedViews) }),
   };
 }

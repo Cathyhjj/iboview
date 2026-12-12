@@ -1,4 +1,4 @@
-import type { Atom } from './importers';
+import type { Atom, ParsedStructure } from './importers';
 
 export type Vec3 = [number, number, number];
 export interface CrystalData {
@@ -359,4 +359,29 @@ export function parseCrystal(text: string, format: 'cif' | 'poscar'): CrystalDat
   if (format === 'cif') return parseCif(text);
   if (format === 'poscar') return parsePoscar(text);
   throw new Error('Unsupported crystal format. Use CIF or POSCAR.');
+}
+function validateRepeats(crystal: CrystalData, repeats: Vec3): void {
+  validateCell(crystal.cell);
+  if (repeats.length !== 3 || repeats.some((n) => !Number.isSafeInteger(n) || n < 1)) throw new Error('Supercell repeats must be positive integers along a, b, and c.');
+  checkCount(crystal.atoms.length * repeats[0] * repeats[1] * repeats[2]);
+}
+/** Replicate a unit cell; original unit-cell data remain unchanged. */
+export function expandCrystal(crystal: CrystalData, repeats: Vec3): ParsedStructure {
+  validateRepeats(crystal, repeats);
+  const atoms: Atom[] = [];
+  for (let i = 0; i < repeats[0]; i += 1) for (let j = 0; j < repeats[1]; j += 1) for (let k = 0; k < repeats[2]; k += 1) {
+    const shift = cartesian(crystal.cell, [i, j, k]);
+    for (const site of crystal.atoms) atoms.push(atom(element(site.element), [site.x + shift[0], site.y + shift[1], site.z + shift[2]]));
+  }
+  const comment = (crystal.name ?? 'Crystal').replace(/[\r\n]+/g, ' ') + '; ' + repeats.join(' × ') + ' supercell; angstroms';
+  return { atoms, xyz: atoms.length + '\n' + comment + '\n' + atoms.map((site) => site.element + ' ' + site.x + ' ' + site.y + ' ' + site.z).join('\n') + '\n' };
+}
+/** Twelve edges of the outer supercell parallelepiped, in angstroms. */
+export function cellEdgeSegments(crystal: CrystalData, repeats: Vec3): Array<[Vec3, Vec3]> {
+  validateRepeats(crystal, repeats);
+  const corners = Array.from({ length: 8 }, (_unused, mask) => cartesian(crystal.cell, repeats.map((n, axis) => mask & (1 << axis) ? n : 0) as Vec3));
+  corners.forEach((corner) => corner.forEach((n) => bounded(n, 'Supercell extent')));
+  const segments: Array<[Vec3, Vec3]> = [];
+  for (let corner = 0; corner < 8; corner += 1) for (let axis = 0; axis < 3; axis += 1) if (!(corner & (1 << axis))) segments.push([corners[corner], corners[corner | (1 << axis)]]);
+  return segments;
 }
