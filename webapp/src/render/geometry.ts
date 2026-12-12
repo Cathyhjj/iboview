@@ -4,7 +4,7 @@
  */
 import type { Atom, ParsedCube } from '../lib/importers';
 import { nativeElementHex } from '../lib/element-colors';
-import { DEFAULT_MOLECULE_APPEARANCE, moleculeAtomColor, type MoleculeAppearance } from '../lib/molecule-appearance';
+import { DEFAULT_MOLECULE_APPEARANCE, moleculeAtomColor, normalizeMoleculeAppearance, sampleMoleculeGradient, type MoleculeAppearance } from '../lib/molecule-appearance';
 import { buildOrbitalTailCoordinates, orbitalTailWeight } from './orbital-tail';
 import { CubicScalarGrid, cubicRange } from './cubic-grid';
 import { DEFAULT_RENDER_QUALITY, RENDER_QUALITY_SETTINGS, type RenderQuality } from '../lib/render-quality';
@@ -24,6 +24,7 @@ export interface OrbitalMeshData extends MeshData {
 
 type Vec3 = [number, number, number];
 type Color = [number, number, number, number];
+type ColorAt = (position: Vec3) => Color;
 const BOHR = 0.52917721092;
 const ELEMENTS = 'H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og'.split(' ');
 const COVALENT_RADII = [0.0,   0.7181,   0.6047,   2.5322,
@@ -130,15 +131,16 @@ const SPHERE = makeUnitSphere(3);
 const DETAILED_SPHERE = makeUnitSphere(4);
 const DETAILED_SPHERE_ATOM_LIMIT = 256;
 
-function addSphere(mesh: MeshBuilder, center: Vec3, radius: number, rgba: Color, sphere: ReturnType<typeof makeUnitSphere>): void {
+function addSphere(mesh: MeshBuilder, center: Vec3, radius: number, rgba: Color, sphere: ReturnType<typeof makeUnitSphere>, colorAt?: ColorAt): void {
   const offset = mesh.positions.length / 3;
   for (const normal of sphere.vertices) {
-    mesh.vertex([center[0] + normal[0] * radius, center[1] + normal[1] * radius, center[2] + normal[2] * radius], normal, rgba);
+    const position: Vec3 = [center[0] + normal[0] * radius, center[1] + normal[1] * radius, center[2] + normal[2] * radius];
+    mesh.vertex(position, normal, colorAt ? colorAt(position) : rgba);
   }
   for (const triangle of sphere.triangles) mesh.indices.push(offset + triangle[0], offset + triangle[1], offset + triangle[2]);
 }
 
-function addHalfBond(mesh: MeshBuilder, start: Vec3, end: Vec3, drawRadius: number, atomRadius: number, rgba: Color, tapered: boolean, radius: number, segments: number): void {
+function addHalfBond(mesh: MeshBuilder, start: Vec3, end: Vec3, drawRadius: number, atomRadius: number, rgba: Color, tapered: boolean, radius: number, segments: number, colorAt?: ColorAt): void {
   const delta: Vec3 = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
   const distance = Math.hypot(...delta);
   const hiddenOffset = 0.95 * Math.sqrt(Math.max(0, atomRadius * atomRadius - radius * radius));
@@ -150,25 +152,31 @@ function addHalfBond(mesh: MeshBuilder, start: Vec3, end: Vec3, drawRadius: numb
   const slant = Math.hypot(height, topRadius - radius);
   const radialNormal = height / slant, axialNormal = (radius - topRadius) / slant;
   const base = mesh.positions.length / 3;
-  for (let ring = 0; ring < 2; ring += 1) {
+  const rings = colorAt ? 9 : 2;
+  for (let ring = 0; ring < rings; ring += 1) {
+    const fraction = ring / (rings - 1);
     for (let index = 0; index < segments; index += 1) {
       const angle = 2 * Math.PI * index / segments;
       const radial: Vec3 = [0, 1, 2].map((axis) => u[axis] * Math.cos(angle) + v[axis] * Math.sin(angle)) as Vec3;
-      const position = [0, 1, 2].map((axis) => start[axis] + w[axis] * (offset + ring * height) + radial[axis] * (ring ? topRadius : radius)) as Vec3;
+      const position = [0, 1, 2].map((axis) => start[axis] + w[axis] * (offset + fraction * height) + radial[axis] * (radius + fraction * (topRadius - radius))) as Vec3;
       const normal = [0, 1, 2].map((axis) => radial[axis] * radialNormal + w[axis] * axialNormal) as Vec3;
-      mesh.vertex(position, normal, rgba);
+      mesh.vertex(position, normal, colorAt ? colorAt(position) : rgba);
     }
   }
-  for (let index = 0; index < segments; index += 1) {
-    const next = (index + 1) % segments;
-    mesh.indices.push(base + index, base + next, base + index + segments, base + index + segments, base + next, base + next + segments);
+  for (let ring = 0; ring < rings - 1; ring += 1) {
+    const first = base + ring * segments;
+    for (let index = 0; index < segments; index += 1) {
+      const next = (index + 1) % segments;
+      mesh.indices.push(first + index, first + next, first + index + segments, first + index + segments, first + next, first + next + segments);
+    }
   }
   if (radius > atomRadius + 1e-10) {
     const normal: Vec3 = [-w[0], -w[1], -w[2]];
-    const center = mesh.vertex(start, normal, rgba);
+    const center = mesh.vertex(start, normal, colorAt ? colorAt(start) : rgba);
     for (let index = 0; index < segments; index += 1) {
       const source = (base + index) * 3;
-      mesh.vertex([mesh.positions[source], mesh.positions[source + 1], mesh.positions[source + 2]], normal, rgba);
+      const position: Vec3 = [mesh.positions[source], mesh.positions[source + 1], mesh.positions[source + 2]];
+      mesh.vertex(position, normal, colorAt ? colorAt(position) : rgba);
     }
     for (let index = 0; index < segments; index += 1) {
       mesh.indices.push(center, center + 1 + (index + 1) % segments, center + 1 + index);
@@ -176,51 +184,90 @@ function addHalfBond(mesh: MeshBuilder, start: Vec3, end: Vec3, drawRadius: numb
   }
 }
 
-/** Display radius shared by atom meshes, selection halos and hit testing. */
-export function moleculeAtomDrawRadius(atom: Atom, options: Pick<MoleculeAppearance, 'style'> & Partial<MoleculeAppearance>, relativeScale = 1): number {
+/** Actual rendered radius in Angstrom, shared with selection hit testing. */
+export function moleculeAtomDrawRadius(atom: Atom, options: Partial<MoleculeAppearance>, relativeScale = 1): number {
+  const settings = normalizeMoleculeAppearance(options);
   const number = ELEMENTS.indexOf(atom.element) + 1;
-  const positiveScale = (value: number | undefined) => Number.isFinite(value) && value! > 0 ? value! : 1;
-  const bondRadius = 0.28 * BOHR * positiveScale(options.bondScale) * (options.style === 'wireframe' ? 0.28 : 1);
+  const drawRadius = DRAW_RADII[number] ?? 2;
   const vdw = VDW_RADII[number] > 0 ? VDW_RADII[number] : 3.2;
-  const baseRadius = options.style === 'space-fill' ? vdw * BOHR
-    : options.style === 'stick' || options.style === 'wireframe' ? bondRadius : 0.4 * (DRAW_RADII[number] ?? 2) * BOHR;
+  const bondRadius = 0.28 * BOHR * settings.bondScale * (settings.style === 'wireframe' ? 0.28 : 1);
+  const baseRadius = settings.style === 'space-fill' ? vdw * BOHR
+    : settings.style === 'stick' || settings.style === 'wireframe' ? bondRadius : 0.4 * drawRadius * BOHR;
   const localScale = Number.isFinite(relativeScale) ? Math.max(.4, Math.min(2, relativeScale)) : 1;
-  return baseRadius * positiveScale(options.atomScale) * localScale * (atom.element === 'H' ? positiveScale(options.hydrogenScale) : 1);
+  return baseRadius * settings.atomScale * localScale * (atom.element === 'H' ? settings.hydrogenScale : 1);
 }
 
-/** Overrides use zero-based input indices, before hydrogen filtering. */
-export function buildMolecule(atoms: Atom[], options: Pick<MoleculeAppearance, 'hydrogens' | 'style'> & Partial<MoleculeAppearance>, quality: RenderQuality = DEFAULT_RENDER_QUALITY, atomOverrides: Record<string, { color?: string; scale?: number }> = {}): MeshData {
+/** Native IboView element colors, subdivision spheres, and geometric bond criterion. */
+export function buildMolecule(atoms: Atom[], options: Pick<MoleculeAppearance, 'hydrogens' | 'style'> & Partial<MoleculeAppearance>, quality: RenderQuality = DEFAULT_RENDER_QUALITY): MeshData {
+  return buildStyledMolecule(atoms, options, {}, [], quality);
+}
+
+/** Overrides use zero-based input atom indices, before hydrogen filtering. */
+export function buildStyledMolecule(atoms: Atom[], options: Pick<MoleculeAppearance, 'hydrogens' | 'style'> & Partial<MoleculeAppearance>, overrides: Record<string, Partial<MoleculeAppearance> & { relativeScale?: number }> = {}, hiddenIndices: readonly number[] = [], quality: RenderQuality = DEFAULT_RENDER_QUALITY, bondDistanceLimit = 0): MeshData {
   const mesh = new MeshBuilder();
   const detail = RENDER_QUALITY_SETTINGS[quality];
-  const positiveScale = (value: number | undefined) => Number.isFinite(value) && value! > 0 ? value! : 1;
-  const bondScale = positiveScale(options.bondScale);
-  const bondRadius = 0.28 * BOHR * bondScale * (options.style === 'wireframe' ? 0.28 : 1);
-  const uniformBondColor = options.bondColorMode === 'uniform'
-    ? color(Number.parseInt((/^#[\da-f]{6}$/i.test(options.bondColor ?? '') ? options.bondColor! : DEFAULT_MOLECULE_APPEARANCE.bondColor).slice(1), 16)) : undefined;
-  const visible = atoms.map((atom, index) => ({ atom, index })).filter(({ atom }) => options.hydrogens || atom.element !== 'H').map(({ atom, index }) => {
+  const baseOptions = normalizeMoleculeAppearance({ ...options, bondStyle: options.bondStyle ?? (options.style === 'ball-stick' ? 'tapered' : 'cylinder') });
+  const hidden = new Set(hiddenIndices);
+  const all = atoms.map((atom, index) => {
+    const settings = overrides[index] ? normalizeMoleculeAppearance({ ...baseOptions, ...overrides[index] }) : baseOptions;
     const number = ELEMENTS.indexOf(atom.element) + 1;
     const position: Vec3 = [atom.x, atom.y, atom.z];
     if (number < 1 || position.some((value) => !Number.isFinite(value))) throw new Error('Cannot build molecular geometry from invalid atoms.');
     const drawRadius = DRAW_RADII[number] ?? 2;
-    return { position, drawRadius, covalent: COVALENT_RADII[number] ?? 3.2,
-      radius: moleculeAtomDrawRadius(atom, options, atomOverrides[index]?.scale),
-      rgba: color(/^#[\da-f]{6}$/i.test(atomOverrides[index]?.color ?? '')
-        ? Number.parseInt(atomOverrides[index].color!.slice(1), 16) : moleculeAtomColor(atom.element, nativeElementHex(atom.element), options)) };
+    const bondRadius = 0.28 * BOHR * settings.bondScale * (settings.style === 'wireframe' ? 0.28 : 1);
+    const radius = moleculeAtomDrawRadius(atom, settings, overrides[index]?.relativeScale);
+    const hex = moleculeAtomColor(atom.element, nativeElementHex(atom.element), settings);
+    return { atom, index, settings, position, drawRadius, covalent: COVALENT_RADII[number] ?? 3.2, radius, bondRadius,
+      rgba: color(hex), hex: `#${hex.toString(16).padStart(6, '0')}` };
   });
+  const bounds = [0, 1, 2].map(axis => {
+    let min = Infinity, max = -Infinity;
+    for (const atom of all) {
+      min = Math.min(min, atom.position[axis] - atom.radius);
+      max = Math.max(max, atom.position[axis] + atom.radius);
+    }
+    return [min, max];
+  });
+  const visible = all.filter(({ atom, index, settings }) => !hidden.has(index) && (settings.hydrogens || atom.element !== 'H'));
+  const colorAtAtom = (atom: typeof all[number]): ColorAt | undefined => {
+    const settings = atom.settings;
+    if (settings.colorMode !== 'atom-gradient' && settings.colorMode !== 'structure-gradient') return undefined;
+    const axis = { x: 0, y: 1, z: 2 }[settings.gradientAxis];
+    const [min, max] = bounds[axis];
+    return position => {
+      const t = settings.colorMode === 'atom-gradient'
+        ? 0.5 + (position[axis] - atom.position[axis]) / (2 * atom.radius)
+        : (position[axis] - min) / Math.max(1e-10, max - min);
+      return sampleMoleculeGradient(t, settings.colorMode === 'structure-gradient' ? settings.atomColor : atom.hex, settings);
+    };
+  };
+  const styled = visible.map(atom => ({ ...atom, colorAt: colorAtAtom(atom) }));
   // Keep large imports within the native sphere mesh's memory cost.
   const sphere = detail.sphereSubdivisions === 4 && visible.length <= DETAILED_SPHERE_ATOM_LIMIT ? DETAILED_SPHERE : SPHERE;
-  for (const atom of visible) {
-    addSphere(mesh, atom.position, atom.radius, atom.rgba, sphere);
-  }
-  if (options.bonds !== false && options.style !== 'space-fill' && options.style !== 'spheres') {
-    const tapered = options.style !== 'wireframe' && (options.bondStyle ? options.bondStyle === 'tapered' : options.style === 'ball-stick');
-    for (let i = 0; i < visible.length; i += 1) {
-      for (let j = i + 1; j < visible.length; j += 1) {
-        const a = visible[i], b = visible[j];
-        const distance = Math.hypot(a.position[0] - b.position[0], a.position[1] - b.position[1], a.position[2] - b.position[2]);
-        if (distance <= 1e-8 || distance > 1.3 * (a.covalent + b.covalent) * BOHR) continue;
-        addHalfBond(mesh, a.position, b.position, a.drawRadius, a.radius, uniformBondColor ?? a.rgba, tapered, bondRadius, detail.bondSegments);
-        addHalfBond(mesh, b.position, a.position, b.drawRadius, b.radius, uniformBondColor ?? b.rgba, tapered, bondRadius, detail.bondSegments);
+  for (const atom of styled) addSphere(mesh, atom.position, atom.radius, atom.rgba, sphere, atom.colorAt);
+  const hasBonds = (settings: MoleculeAppearance) => settings.bonds && settings.style !== 'space-fill' && settings.style !== 'spheres';
+  for (let i = 0; i < styled.length; i += 1) {
+    for (let j = i + 1; j < styled.length; j += 1) {
+      const a = styled[i], b = styled[j];
+      if (bondDistanceLimit > 0 && Math.hypot(...a.position.map((value, axis) => value - b.position[axis])) > bondDistanceLimit) continue;
+      if (!hasBonds(a.settings) || !hasBonds(b.settings)) continue;
+      const delta: Vec3 = [b.position[0] - a.position[0], b.position[1] - a.position[1], b.position[2] - a.position[2]];
+      const distance = Math.hypot(...delta);
+      if (distance <= 1e-8 || distance > 1.3 * (a.covalent + b.covalent) * BOHR) continue;
+      for (const [start, end] of [[a, b], [b, a]]) {
+        const settings = start.settings;
+        const uniformBond = settings.bondColorMode === 'uniform' ? color(Number.parseInt(settings.bondColor.slice(1), 16)) : undefined;
+        const tapered = settings.style !== 'wireframe' && settings.bondStyle === 'tapered';
+        let colorAt: ColorAt | undefined;
+        if (!uniformBond && (a.colorAt || b.colorAt)) {
+          colorAt = position => {
+            const t = Math.max(0, Math.min(1, dot([position[0] - a.position[0], position[1] - a.position[1], position[2] - a.position[2]], delta) / (distance * distance)));
+            const first = a.colorAt ? a.colorAt(position) : a.rgba;
+            const second = b.colorAt ? b.colorAt(position) : b.rgba;
+            return first.map((component, axis) => component * (1 - t) + second[axis] * t) as Color;
+          };
+        }
+        addHalfBond(mesh, start.position, end.position, start.drawRadius, start.radius, uniformBond ?? start.rgba, tapered, start.bondRadius, detail.bondSegments, colorAt);
       }
     }
   }

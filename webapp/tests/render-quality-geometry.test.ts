@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseCube, type Atom } from '../src/lib/importers';
 import { DEFAULT_RENDER_QUALITY, RENDER_QUALITY_SETTINGS, type RenderQuality } from '../src/lib/render-quality';
-import { buildMolecule, buildOrbital, type MeshData } from '../src/render/geometry';
+import { buildMolecule, buildOrbital, buildStyledMolecule, type MeshData } from '../src/render/geometry';
 
 const QUALITIES: RenderQuality[] = ['fast', 'balanced', 'smooth'];
 const BOHR = .52917721092;
@@ -35,6 +35,7 @@ describe('render quality geometry', () => {
   it('uses fast quality by default', () => {
     expect(DEFAULT_RENDER_QUALITY).toBe('fast');
     expect(buildMolecule(PAIR, OPTIONS)).toEqual(buildMolecule(PAIR, OPTIONS, 'fast'));
+    expect(buildStyledMolecule(PAIR, OPTIONS)).toEqual(buildMolecule(PAIR, OPTIONS, 'fast'));
   });
 
   it('reduces sphere cost in fast and balanced modes without moving the analytic surface', () => {
@@ -79,6 +80,14 @@ describe('render quality geometry', () => {
     expect(mesh.positions[(2 * sphereVertices + segments) * 3]).toBeCloseTo(.6, 7);
     expect(mesh.positions[(2 * sphereVertices + 3 * segments) * 3]).toBeCloseTo(.6, 7);
     expect(mesh.indices.every(index => index < mesh.positions.length / 3)).toBe(true);
+  });
+
+  it('preserves selective styles and hidden atoms when selecting quality', () => {
+    const overrides = { '0': { atomScale: 1.5 } };
+    for (const quality of QUALITIES) {
+      const mesh = buildStyledMolecule(PAIR, OPTIONS, overrides, [1], quality);
+      expect(mesh).toEqual(buildMolecule([PAIR[0]], { ...OPTIONS, atomScale: 1.5 }, quality));
+    }
   });
 
   it('keeps the visible-atom sphere budget for every quality', () => {

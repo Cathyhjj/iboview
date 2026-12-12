@@ -1,4 +1,5 @@
 import { nativeElementHex } from './element-colors';
+import { atomCmapColor, gradientCmapColor, normalizeAtomCmap, normalizeGradientCmap, type AtomCmap, type GradientCmap } from './molecule-colormaps';
 
 export interface MoleculeAppearance {
   style: 'ball-stick' | 'stick' | 'space-fill' | 'wireframe' | 'spheres';
@@ -11,6 +12,15 @@ export interface MoleculeAppearance {
   bondStyle: 'tapered' | 'cylinder';
   atomPalette: 'native' | 'studio' | 'pastel' | 'vivid' | 'uniform';
   atomColor: string;
+  atomCmap: AtomCmap | null;
+  gradientCmap: GradientCmap | null;
+  colorMode: 'element' | 'uniform' | 'atom-gradient' | 'structure-gradient';
+  gradientColors: [string, string] | [string, string, string];
+  gradientAxis: 'x' | 'y' | 'z';
+  gradientReverse: boolean;
+  gradientStrength: number;
+  gradientExtent: number;
+  atomGradientSource: 'element' | 'palette';
   elementColors: Record<string, string>;
   bondColorMode: 'element' | 'uniform';
   bondColor: string;
@@ -21,6 +31,9 @@ export const DEFAULT_MOLECULE_APPEARANCE: MoleculeAppearance = {
   style: 'ball-stick', hydrogens: true, labels: false,
   atomScale: 1, hydrogenScale: 1, bondScale: 1, bonds: true,
   bondStyle: 'tapered', atomPalette: 'native', atomColor: '#9b8ac4',
+  atomCmap: null, gradientCmap: null,
+  colorMode: 'element', gradientColors: ['#7863b7', '#83c8d0'], gradientAxis: 'y',
+  gradientReverse: false, gradientStrength: 1, gradientExtent: 1, atomGradientSource: 'element',
   elementColors: {}, bondColorMode: 'element', bondColor: '#9399a8', atomMaterial: 'extra',
 };
 
@@ -47,12 +60,14 @@ export const ATOM_PALETTES: { id: MoleculeAppearance['atomPalette']; name: strin
 ];
 
 export const MOLECULE_PRESETS: { id: string; name: string; description: string; swatches: readonly string[]; settings: MoleculeAppearance }[] = [
+  { id: 'soft-gradient', name: 'Soft gradient', description: 'Element colors with a gentle gradient', swatches: ['#b4a3cf', '#95b3df', '#eaa2b2'], settings: { ...DEFAULT_MOLECULE_APPEARANCE, colorMode: 'atom-gradient', atomPalette: 'pastel', atomMaterial: 'soft', gradientStrength: 0.75 } },
+  { id: 'aurora', name: 'Aurora', description: 'A continuous violet to turquoise gradient', swatches: ['#7863b7', '#b6a1d4', '#83c8d0'], settings: { ...DEFAULT_MOLECULE_APPEARANCE, colorMode: 'structure-gradient', gradientColors: ['#7863b7', '#b6a1d4', '#83c8d0'], gradientAxis: 'x', atomMaterial: 'extra' } },
   { id: 'original', name: 'Original', description: 'Classic IboView', swatches: ['#999999', '#87cee6', '#ff0000'], settings: { ...DEFAULT_MOLECULE_APPEARANCE } },
   { id: 'studio', name: 'Studio', description: 'Crisp & balanced', swatches: ['#53617a', '#657de5', '#e46978'], settings: { ...DEFAULT_MOLECULE_APPEARANCE, atomPalette: 'studio', atomMaterial: 'shiny', atomScale: 1.15, bondScale: 0.85, bondStyle: 'cylinder', hydrogenScale: 0.85 } },
   { id: 'porcelain', name: 'Porcelain', description: 'Soft pastel spheres', swatches: ['#b4a3cf', '#95b3df', '#eaa2b2'], settings: { ...DEFAULT_MOLECULE_APPEARANCE, atomPalette: 'pastel', atomMaterial: 'soft', atomScale: 1.4, bondScale: 0.7, hydrogenScale: 0.8, bondStyle: 'cylinder' } },
   { id: 'skeleton', name: 'Skeleton', description: 'Fine, airy lines', swatches: ['#53617a', '#657de5', '#e46978'], settings: { ...DEFAULT_MOLECULE_APPEARANCE, style: 'wireframe', atomPalette: 'studio', atomMaterial: 'soft', bondStyle: 'cylinder' } },
   { id: 'jewel', name: 'Jewel', description: 'Vivid & sculptural', swatches: ['#36435b', '#4374f0', '#f15c72'], settings: { ...DEFAULT_MOLECULE_APPEARANCE, style: 'space-fill', atomPalette: 'vivid', atomScale: 0.8, atomMaterial: 'shiny' } },
-  { id: 'silver', name: 'Silver', description: 'Quiet monochrome', swatches: ['#9aa6b8', '#b5c0cf', '#75869c'], settings: { ...DEFAULT_MOLECULE_APPEARANCE, atomPalette: 'uniform', atomMaterial: 'shiny', atomColor: '#9aa6b8', bondColorMode: 'uniform', bondColor: '#75869c', atomScale: 1.2, bondScale: 0.75, bondStyle: 'cylinder' } },
+  { id: 'silver', name: 'Silver', description: 'Quiet monochrome', swatches: ['#9aa6b8', '#b5c0cf', '#75869c'], settings: { ...DEFAULT_MOLECULE_APPEARANCE, atomPalette: 'uniform', colorMode: 'uniform', atomMaterial: 'shiny', atomColor: '#9aa6b8', bondColorMode: 'uniform', bondColor: '#75869c', atomScale: 1.2, bondScale: 0.75, bondStyle: 'cylinder' } },
 ];
 
 const isHexColor = (value: unknown): value is string => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
@@ -60,7 +75,9 @@ const isHexColor = (value: unknown): value is string => typeof value === 'string
 export function moleculeAtomColor(element: string, nativeHex: number, options: Partial<MoleculeAppearance>): number {
   const custom = options.elementColors?.[element];
   if (isHexColor(custom)) return Number.parseInt(custom.slice(1), 16);
-  if (options.atomPalette === 'uniform') return Number.parseInt((isHexColor(options.atomColor) ? options.atomColor : DEFAULT_MOLECULE_APPEARANCE.atomColor).slice(1), 16);
+  if (options.colorMode === 'uniform' || options.atomPalette === 'uniform') return Number.parseInt((isHexColor(options.atomColor) ? options.atomColor : DEFAULT_MOLECULE_APPEARANCE.atomColor).slice(1), 16);
+  const mapped = options.atomCmap && atomCmapColor(element, options.atomCmap);
+  if (mapped) return Number.parseInt(mapped.slice(1), 16);
   if (!options.atomPalette || options.atomPalette === 'native') return nativeHex;
   const palette = PALETTE_COLORS[options.atomPalette];
   return palette?.[element] ?? nativeHex;
@@ -74,19 +91,27 @@ export const MOLECULE_STORAGE_KEY = 'iboview-molecule-appearance-v1';
 
 /** Read only the known appearance fields, keeping imported or old preferences bounded. */
 export function normalizeMoleculeAppearance(value: unknown): MoleculeAppearance {
-  const result = { ...DEFAULT_MOLECULE_APPEARANCE, elementColors: {} as Record<string, string> };
+  const result: MoleculeAppearance = { ...DEFAULT_MOLECULE_APPEARANCE, gradientColors: [...DEFAULT_MOLECULE_APPEARANCE.gradientColors], elementColors: {} as Record<string, string> };
   if (!value || typeof value !== 'object') return result;
   const input = value as Record<string, unknown>;
-  for (const key of ['hydrogens', 'labels', 'bonds'] as const) if (typeof input[key] === 'boolean') result[key] = input[key];
-  for (const [key, min, max] of [['atomScale', 0.4, 2], ['hydrogenScale', 0.4, 1.5], ['bondScale', 0.25, 2]] as const) {
+  result.atomCmap = normalizeAtomCmap(input.atomCmap);
+  result.gradientCmap = normalizeGradientCmap(input.gradientCmap);
+  for (const key of ['hydrogens', 'labels', 'bonds', 'gradientReverse'] as const) if (typeof input[key] === 'boolean') result[key] = input[key];
+  for (const [key, min, max] of [['atomScale', 0.4, 2], ['hydrogenScale', 0.4, 1.5], ['bondScale', 0.25, 2], ['gradientStrength', 0, 1], ['gradientExtent', 0.05, 1]] as const) {
     if (typeof input[key] === 'number' && Number.isFinite(input[key])) result[key] = Math.max(min, Math.min(max, input[key]));
   }
   const choices = {
     style: REPRESENTATIONS.map(item => item.id), atomPalette: ATOM_PALETTES.map(item => item.id),
+    colorMode: ['element', 'uniform', 'atom-gradient', 'structure-gradient'], gradientAxis: ['x', 'y', 'z'],
+    atomGradientSource: ['element', 'palette'],
     bondStyle: ['tapered', 'cylinder'], bondColorMode: ['element', 'uniform'], atomMaterial: ['shiny', 'soft', 'extra'],
   };
   for (const key of Object.keys(choices) as (keyof typeof choices)[]) {
     if ((choices[key] as readonly unknown[]).includes(input[key])) Object.assign(result, { [key]: input[key] });
+  }
+  if (!choices.colorMode.includes(input.colorMode as string) && result.atomPalette === 'uniform') result.colorMode = 'uniform';
+  if (Array.isArray(input.gradientColors) && [2, 3].includes(input.gradientColors.length) && input.gradientColors.every(isHexColor)) {
+    result.gradientColors = [...input.gradientColors] as MoleculeAppearance['gradientColors'];
   }
   for (const key of ['atomColor', 'bondColor'] as const) if (isHexColor(input[key])) result[key] = input[key];
   if (input.elementColors && typeof input.elementColors === 'object') {
@@ -100,4 +125,35 @@ export function normalizeMoleculeAppearance(value: unknown): MoleculeAppearance 
 export function readMoleculeAppearance(): MoleculeAppearance {
   try { return normalizeMoleculeAppearance(JSON.parse(localStorage.getItem(MOLECULE_STORAGE_KEY) ?? 'null')); }
   catch { return normalizeMoleculeAppearance(null); }
+}
+
+
+export const MOLECULE_COLOR_MODES: { id: MoleculeAppearance['colorMode']; name: string; description: string }[] = [
+  { id: 'element', name: 'Element', description: 'Recognizable element colors' },
+  { id: 'uniform', name: 'Single color', description: 'One color across the structure' },
+  { id: 'atom-gradient', name: 'Atom gradient', description: 'A gradient within each atom' },
+  { id: 'structure-gradient', name: 'Whole structure', description: 'One continuous gradient across atoms and bonds' },
+];
+
+const rgb = (hex: string): [number, number, number] => [1, 3, 5].map(offset => Number.parseInt(hex.slice(offset, offset + 2), 16) / 255) as [number, number, number];
+const mix = (a: readonly number[], b: readonly number[], amount: number): [number, number, number] => a.map((component, index) => component * (1 - amount) + b[index] * amount) as [number, number, number];
+
+/** Model-space sample shared by geometry and appearance previews. */
+export function sampleMoleculeGradient(amount: number, baseHex: string, options: MoleculeAppearance): [number, number, number, number] {
+  const extent = Math.max(0.05, options.gradientExtent);
+  const bounded = Math.max(0, Math.min(1, (amount - 0.5) / extent + 0.5));
+  const t = options.gradientReverse ? 1 - bounded : bounded;
+  const base = rgb(baseHex);
+  let shade: [number, number, number];
+  if (options.colorMode === 'atom-gradient' && options.atomGradientSource === 'element') {
+    shade = mix(mix(base, [1, 1, 1], 0.42), mix(base, [0, 0, 0], 0.32), t);
+  } else if (options.gradientCmap) {
+    shade = rgb(gradientCmapColor(bounded, options.gradientCmap, options.gradientReverse));
+  } else {
+    const scaled = t * (options.gradientColors.length - 1);
+    const index = Math.min(options.gradientColors.length - 2, Math.floor(scaled));
+    shade = mix(rgb(options.gradientColors[index]), rgb(options.gradientColors[index + 1]), scaled - index);
+  }
+  const result = mix(base, shade, options.gradientStrength);
+  return [...result, 1];
 }

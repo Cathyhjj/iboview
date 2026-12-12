@@ -1,7 +1,8 @@
 import { DEFAULT_WORKSPACE, type WorkspaceState } from '../lib/workspace-state';
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from 'react';
 import { NativeIboRenderer, type PNGExportOptions } from '../render/NativeIboRenderer';
-import { buildMolecule, buildOrbital, moleculeAtomDrawRadius, recolorOrbital, type MeshData, type OrbitalMeshData } from '../render/geometry';
+import type { MoleculeAppearance } from '../lib/molecule-appearance';
+import { buildStyledMolecule, buildOrbital, moleculeAtomDrawRadius, recolorOrbital, type MeshData, type OrbitalMeshData } from '../render/geometry';
 import { cameraKeyForStructure, loadCameraState, saveCameraState } from '../lib/camera-storage';
 import { cropTransparentCanvas } from '../lib/png-crop';
 import { DEFAULT_RENDER_QUALITY, RENDER_QUALITY_SETTINGS, type RenderQuality } from '../lib/render-quality';
@@ -201,13 +202,17 @@ export const MoleculeViewer = forwardRef<ViewerHandle, Props>(function MoleculeV
     onStatus('loading');
     const timer = window.setTimeout(() => {
       try {
-        const key = JSON.stringify([scene.key, viewKey, workspaceKey, renderQuality, settings.style, settings.hydrogens,
+        const key = JSON.stringify([scene.key, viewKey, workspaceKey, renderQuality, settings.colorMode, settings.gradientColors, settings.gradientAxis, settings.gradientReverse, settings.gradientStrength, settings.gradientExtent, settings.atomGradientSource, settings.style, settings.hydrogens,
           settings.atomScale, settings.hydrogenScale, settings.bondScale, settings.bonds, settings.bondStyle,
-          settings.atomPalette, settings.atomColor, settings.elementColors, settings.bondColorMode, settings.bondColor]);
+          settings.atomPalette, settings.atomColor, settings.atomCmap, settings.gradientCmap, settings.elementColors, settings.bondColorMode, settings.bondColor]);
         const newMolecule = moleculeKey.current !== scene.key;
         let changed = false;
         if (molecule.current?.key !== key) {
-          molecule.current = { key, mesh: buildMolecule(scene.structure.atoms, settings, renderQuality, workspace.atomOverrides) };
+          const overrides = Object.fromEntries(Object.entries(workspace.atomOverrides).map(([index, style]) => [index, {
+            ...(style.color ? { atomColor: style.color, colorMode: 'uniform' as const, elementColors: {} } : {}),
+            ...(style.scale ? { relativeScale: style.scale } : {}),
+          } satisfies Partial<MoleculeAppearance> & { relativeScale?: number }]));
+          molecule.current = { key, mesh: buildStyledMolecule(scene.structure.atoms, settings, overrides, [], renderQuality) };
           changed = true;
         }
         const text = settings.surface ? scene.volume?.cube ?? '' : '';
@@ -248,9 +253,10 @@ export const MoleculeViewer = forwardRef<ViewerHandle, Props>(function MoleculeV
       }
     }, 45);
     return () => window.clearTimeout(timer);
-  }, [scene, viewKey, workspaceKey, renderQuality, initialCamera, persistCamera, cameraStorageKey, settings.isovalue, settings.opacity, settings.surface, settings.hydrogens, settings.style,
+  }, [scene, viewKey, workspaceKey, renderQuality, initialCamera, persistCamera, cameraStorageKey, settings.colorMode, settings.gradientColors, settings.gradientAxis, settings.gradientReverse, settings.gradientStrength, settings.gradientExtent, settings.atomGradientSource,
+    settings.isovalue, settings.opacity, settings.surface, settings.hydrogens, settings.style,
     settings.atomScale, settings.hydrogenScale, settings.bondScale, settings.bonds, settings.bondStyle,
-    settings.atomPalette, settings.atomColor, settings.elementColors, settings.bondColorMode, settings.bondColor,
+    settings.atomPalette, settings.atomColor, settings.atomCmap, settings.gradientCmap, settings.elementColors, settings.bondColorMode, settings.bondColor,
     settings.atomMaterial, settings.material, settings.positiveColor, settings.negativeColor, settings.orbitalGradient, onStatus]);
 
   useEffect(() => {

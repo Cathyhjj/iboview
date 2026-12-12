@@ -1,0 +1,16 @@
+.mol-color-modes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; margin-bottom:12px; }
+.mol-color-modes > button { padding:4px 5px 8px; border:1px solid var(--mol-line); border-radius:10px; background:var(--mol-surface); color:inherit; font-size:10px; cursor:pointer; }
+.mol-color-modes > button[aria-pressed="true"] { border-color:var(--primary); background:var(--primary-pale); box-shadow:0 0 0 1px #ac8cdb22; }
+.mol-color-modes .mol-preset-preview { width:100%; max-height:57px; }
+.mol-gradient-controls { margin:8px 0 14px; padding:10px; background:var(--mol-raised); border-radius:10px; }
+.mol-gradient-ramp { height:16px; border-radius:7px; margin-bottom:9px; border:1px solid #00000008; }
+.mol-gradient-stops { display:flex; justify-content:space-between; gap:8px; }
+.mol-gradient-stops label { display:flex; align-items:center; gap:4px; font-size:9px; color:var(--muted); }
+.mol-gradient-stops input { width:24px; height:24px; padding:0; border:0; background:none; cursor:pointer; }
+.mol-gradient-stop-toggle { border:0; background:none; color:var(--primary); font-size:10px; padding:7px 0 2px; cursor:pointer; }
+.mol-gradient-controls .mol-note { margin-bottom:0; }
+.mol-more-looks { margin-top:8px; }
+.mol-cmap-control { display:grid; gap:6px; margin:10px 0; min-width:0; }
+.mol-cmap-control .mol-label-row { margin:0; }
+.mol-cmap-control .mol-label-row > span:last-child { color:var(--muted); font-size:10px; }
+.mol-cmap-control .mol-note { margin:0; }
