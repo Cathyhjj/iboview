@@ -69,7 +69,10 @@ needed by the browser.
   restores both. Local styles support Undo/Redo and are included in saved projects,
   PNGs and interactive HTML exports.
 - Local single-frame or trajectory XYZ and single-field Gaussian Cube import, including Bohr/Å
-  grids, skew grids and Fortran D exponents. Files are read in the browser.
+  grids (the sign of the first grid count sets the unit, as cubegen writes it), skew grids,
+  and Fortran D or three-digit letterless exponents (`0.12345-101`). The XYZ element column may
+  be a symbol, an atomic number, or a numbered label such as `C1` or `Fe2`. Files are read in
+  the browser.
 - PNG export of the current rendered view, including labels when enabled.
   **Resolution** below **Export PNG** selects 1×, 2× or 4× the current view's
   pixel width and height, with a fresh render at the selected size. It defaults

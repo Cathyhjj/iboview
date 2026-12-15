@@ -29,17 +29,27 @@ const ELEMENTS = (
 ).split(' ');
 const ELEMENT_LOOKUP = new Map(ELEMENTS.map((element) => [element.toLowerCase(), element]));
 const NUMBER_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+-]?\d+)?$/;
+// Fortran E/D edit descriptors drop the exponent letter once the exponent needs three digits
+// (0.12345-101). Require the decimal point so an ordinary integer can never read this way.
+const LETTERLESS_EXPONENT = /^([+-]?(?:\d+\.\d*|\.\d+))([+-]\d{3})$/;
+// Labelled atoms such as C1 or Fe12, as written by crystallography and modelling tools.
+const ATOM_LABEL = /^([A-Za-z]{1,2})\d+$/;
 
 function fields(line: string | undefined): string[] {
   const trimmed = line?.trim() ?? '';
   return trimmed ? trimmed.split(/\s+/) : [];
 }
 
+/** The token in JavaScript/C syntax, with a Fortran D or letterless exponent written as E. */
+function numberText(token: string): string {
+  return token.replace(LETTERLESS_EXPONENT, '$1E$2').replace(/[dD]/, 'E');
+}
+
 function readNumber(token: string | undefined, label: string): number {
-  if (!token || !NUMBER_PATTERN.test(token)) {
+  if (!token || !(NUMBER_PATTERN.test(token) || LETTERLESS_EXPONENT.test(token))) {
     throw new Error(`${label} must be a finite number.`);
   }
-  const value = Number(token.replace(/[dD]/, 'e'));
+  const value = Number(numberText(token));
   if (!Number.isFinite(value)) throw new Error(`${label} must be a finite number.`);
   return value;
 }
@@ -75,6 +85,15 @@ function sourceLines(text: string): string[] {
   return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
 }
 
+/** An XYZ atom column: a symbol, an atomic number, or a label that is a symbol plus digits. */
+function xyzElement(token: string): string | undefined {
+  if (/^\d+$/.test(token)) {
+    const atomicNumber = Number(token);
+    return atomicNumber >= 1 && atomicNumber <= ELEMENTS.length ? ELEMENTS[atomicNumber - 1] : undefined;
+  }
+  return ELEMENT_LOOKUP.get(token.replace(ATOM_LABEL, '$1').toLowerCase());
+}
+
 /** Parse a single XYZ frame. Returned coordinates are in angstroms. */
 export function parseXYZ(text: string): ParsedStructure {
   const lines = sourceLines(text);
@@ -86,7 +105,7 @@ export function parseXYZ(text: string): ParsedStructure {
   for (let index = 0; index < count; index += 1) {
     const row = fields(lines[index + 2]);
     if (row.length !== 4) throw new Error(`XYZ atom ${index + 1}: expected element x y z.`);
-    const element = ELEMENT_LOOKUP.get(row[0].toLowerCase());
+    const element = xyzElement(row[0]);
     if (!element) throw new Error(`XYZ atom ${index + 1}: unknown element “${row[0]}”.`);
     const values = row.slice(1).map((token, axis) => coordinate(readNumber(token, `XYZ atom ${index + 1} coordinate ${axis + 1}`), `XYZ atom ${index + 1}`));
     atoms.push({ element, x: values[0], y: values[1], z: values[2] });
@@ -116,10 +135,9 @@ export function parseCube(text: string): ParsedCube {
     if (signedSize === 0) throw new Error('Cube grid counts must be nonzero.');
     return { signedSize, vector: row.slice(1).map((token) => readNumber(token, `Cube grid axis ${axis + 1}`)) };
   });
+  // Gaussian's cubegen marks Å with a negative first count only and leaves the other two
+  // positive, so the first axis alone carries the unit; the other signs are not meaningful.
   const isAngstrom = axes[0].signedSize < 0;
-  if (axes.some((axis) => (axis.signedSize < 0) !== isAngstrom)) {
-    throw new Error('Cube grid axes mix unit signs. Use all positive counts (Bohr) or all negative counts (Å).');
-  }
   const dimensions = axes.map((axis) => Math.abs(axis.signedSize)) as [number, number, number];
   const voxelCount = dimensions[0] * dimensions[1] * dimensions[2];
   if (!Number.isSafeInteger(voxelCount) || voxelCount >= VOXEL_LIMIT) {
@@ -180,7 +198,7 @@ export function parseCube(text: string): ParsedCube {
     if (!Number.isFinite(Math.fround(value))) throw new Error('Cube field contains values outside the renderer’s numeric range.');
     minimum = Math.min(minimum, value);
     maximum = Math.max(maximum, value);
-    currentLine.push(data[index].replace(/[dD]/, 'E'));
+    currentLine.push(numberText(data[index]));
     if (currentLine.length === 6) {
       dataLines.push(currentLine.join(' '));
       currentLine = [];
