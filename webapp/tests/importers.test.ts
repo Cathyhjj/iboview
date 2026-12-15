@@ -25,8 +25,20 @@ describe('XYZ import', () => {
     expect(result.atoms).toEqual([{ element: 'Cl', x: 1.5, y: -2, z: 0 }]);
   });
 
+  it('accepts atomic numbers and numbered atom labels in the element column', () => {
+    const parsed = parseXYZ('5\nlabels\n6 0 0 0\nC1 1 0 0\nFe2 0 1 0\nh12 0 0 1\n26 1.0-100 0 0\n');
+    expect(parsed.atoms.map((atom) => atom.element)).toEqual(['C', 'C', 'Fe', 'H', 'Fe']);
+    expect(parsed.atoms[4].x).toBe(1e-100);
+    expect(parsed.xyz.split('\n').slice(2, 4)).toEqual(['C 0 0 0', 'C 1 0 0']);
+    expect(parseXYZ(parsed.xyz).atoms).toEqual(parsed.atoms);
+  });
+
   it.each([
     ['count', '1.5\nComment\nH 0 0 0', /integer/],
+    ['atomic number zero', '1\nComment\n0 0 0 0', /unknown element/],
+    ['atomic number past the table', '1\nComment\n119 0 0 0', /unknown element/],
+    ['label of an unknown symbol', '1\nComment\nXx1 0 0 0', /unknown element/],
+    ['label with a trailing letter', '1\nComment\nC1a 0 0 0', /unknown element/],
     ['unknown element', '1\nComment\nXx 0 0 0', /unknown element/],
     ['partial number', '1\nComment\nH 1abc 0 0', /finite number/],
     ['nonfinite coordinate', '1\nComment\nH NaN 0 0', /finite number/],
@@ -75,6 +87,48 @@ describe('Cube import', () => {
     expect(parsed.range).toEqual([1, 8]);
   });
 
+  it('reads the unit from the first grid count when later counts are positive (cubegen Å)', () => {
+    const source = [
+      'cubegen-style angstrom fixture', '', '1 0 0 0',
+      '-2 0.52917721092 0 0', '2 0 0.52917721092 0', '2 0 0 0.52917721092',
+      '6 6 0.52917721092 1.05835442184 1.58753163276', '1 2 3 4 5 6 7 8',
+    ].join('\n');
+    const parsed = parseCube(source);
+    expect(parsed.dimensions).toEqual([2, 2, 2]);
+    expect(parsed.atoms[0]).toEqual({ element: 'C', x: 0.52917721092, y: 1.05835442184, z: 1.58753163276 });
+    const canonical = parsed.cube.split('\n');
+    canonical.slice(3, 6).forEach((line, axis) => {
+      const [count, ...vector] = line.split(' ').map(Number);
+      expect(count).toBe(2);
+      vector.forEach((value, component) => expect(value).toBeCloseTo(component === axis ? 1 : 0, 12));
+    });
+    expect(parseCube(parsed.cube).atoms[0].x).toBeCloseTo(parsed.atoms[0].x, 12);
+  });
+
+  it('keeps Bohr when only a later grid count is negative', () => {
+    const parsed = parseCube(cubeWith(4, '-2 0 1 0'));
+    expect(parsed.dimensions).toEqual([2, 2, 2]);
+    expect(parsed.atoms[0].x).toBeCloseTo(0.52917721092, 12);
+    expect(parsed.cube.split('\n')[4]).toBe('2 0 1 0');
+  });
+
+  it('reads Fortran exponents with three digits, with or without the exponent letter', () => {
+    const parsed = parseCube(cubeWith(7, '-0.25-100 1.0+002 0 1.0D-100 2E-1 3E-1 4E-1 .5+000'));
+    expect(parsed.range).toEqual([-0.25e-100, 100]);
+    expect(parsed.cube).toContain('-0.25E-100 1.0E+002 0 1.0E-100');
+    expect(parsed.cube.endsWith('.5E+000')).toBe(true);
+    expect(parseCube(parsed.cube).range).toEqual(parsed.range);
+    expect(parseCube(cubeWith(2, '1 0.0+000 -1.0D+000 0')).cube.split('\n')[2]).toBe('1 0 -1 0');
+  });
+
+  it.each([
+    ['two-digit letterless exponent', '1.0-10'],
+    ['letterless exponent without a decimal point', '1-100'],
+    ['four-digit letterless exponent', '1.0-1000'],
+  ])('still rejects a %s', (_name, token) => {
+    expect(() => parseCube(cubeWith(7, `${token} 2 3 4 5 6 7 8`))).toThrow(/finite number/);
+  });
+
   it('preserves signs and amplitudes with Fortran D exponent syntax', () => {
     const parsed = parseCube(cubeWith(7, '-2.5D-1 -1.0d-1 0 1E-1 2E-1 3E-1 4E-1 5E-1'));
     expect(parsed.range).toEqual([-0.25, 0.5]);
@@ -100,7 +154,6 @@ describe('Cube import', () => {
     ['fractional atom count', 2, '1.5 0 0 0', /integer/],
     ['fractional grid count', 3, '2.5 1 0 0', /integer/],
     ['zero grid count', 3, '0 1 0 0', /nonzero/],
-    ['mixed grid units', 3, '-2 1 0 0', /mix unit signs/],
     ['zero grid vector', 3, '2 0 0 0', /span three dimensions/],
     ['dependent grid vectors', 3, '2 0 1 0', /span three dimensions/],
     ['nonfinite origin', 2, '1 Infinity 0 0', /finite number/],
